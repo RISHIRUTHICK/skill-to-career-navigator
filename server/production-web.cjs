@@ -1,6 +1,7 @@
 // Production-only, same-origin web launcher. Local server.js remains unchanged.
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash, timingSafeEqual } = require('node:crypto');
 
 const SPA_ROUTES = ['/', '/login', '/register', '/assessment', '/results',
   '/roadmap', '/dashboard', '/profile', '/history', '/privacy'];
@@ -42,7 +43,52 @@ function readConfig(env = process.env) {
   return { origin: url.origin, port, proxyHops, mongoUri: env.MONGODB_URI };
 }
 
-function attachFrontend(app, express, dist, isReady) {
+// Preview access is mandatory in this launcher until a separate public-launch review.
+function readPreviewPassword(env = process.env) {
+  const password = env.SKILLPATH_PREVIEW_PASSWORD;
+  if (typeof password !== 'string' || !/^[a-fA-F0-9]{64}$/.test(password)) {
+    throw new Error('SKILLPATH_PREVIEW_PASSWORD must be a separately generated 64-character hex secret.');
+  }
+  return password;
+}
+
+function createPreviewGate(password) {
+  readPreviewPassword({ SKILLPATH_PREVIEW_PASSWORD: password });
+  const digest = value => createHash('sha256').update(value).digest();
+  const expected = digest(Buffer.from(`skillpath-preview:${password}`, 'utf8').toString('base64'));
+  return (req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    res.vary('Authorization');
+    const header = req.headers.authorization;
+    const match = typeof header === 'string' && header.length <= 256
+      ? /^Basic ([A-Za-z0-9+/]+={0,2})$/i.exec(header) : null;
+    if (!match || !timingSafeEqual(digest(match[1]), expected)) {
+      res.set('WWW-Authenticate', 'Basic realm="SkillPath private preview", charset="UTF-8"');
+      return res.status(401).type('text').send('Private testing access required.');
+    }
+    // This outer credential is not part of SkillPath account authentication.
+    delete req.headers.authorization;
+    return next();
+  };
+}
+
+function createPreviewApp(express, app, password, isReady) {
+  const outer = express();
+  outer.disable('x-powered-by');
+  // Respond directly to the health probe; no request bypasses the gate into the inner app.
+  outer.use((req, res, next) => {
+    if ((req.method === 'GET' || req.method === 'HEAD') && req.url === '/readyz') {
+      const ready = Boolean(isReady());
+      return res.set('Cache-Control', 'no-store').status(ready ? 200 : 503).json({ ready });
+    }
+    return next();
+  });
+  outer.use(createPreviewGate(password));
+  outer.use(app);
+  return outer;
+}
+
+function attachFrontend(app, express, dist, isReady, privatePreview = false) {
   const index = path.join(dist, 'index.html');
   if (!fs.existsSync(index)) throw new Error('Build client/dist before starting the production server.');
   // The original API, including its JSON 404, is registered before this code.
@@ -51,7 +97,7 @@ function attachFrontend(app, express, dist, isReady) {
     res.set('Cache-Control', 'no-store').status(ready ? 200 : 503).json({ ready });
   });
   app.use(express.static(dist, { index: false, dotfiles: 'deny', redirect: false, setHeaders(res, file) {
-    if (file.endsWith('.html')) res.setHeader('Cache-Control', 'no-store');
+    if (privatePreview || file.endsWith('.html')) res.setHeader('Cache-Control', 'no-store');
   } }));
   app.get(SPA_ROUTES, (req, res) => {
     res.set('Cache-Control', 'no-store');
@@ -68,6 +114,7 @@ function attachFrontend(app, express, dist, isReady) {
 async function start() {
   // Do not read the local development .env or fall back to its database.
   const config = readConfig();
+  const previewPassword = readPreviewPassword();
   const dist = path.resolve(__dirname, '../client/dist');
   if (!fs.existsSync(path.join(dist, 'index.html'))) throw new Error('Build client/dist before starting.');
   if (process.argv.includes('--check')) {
@@ -80,10 +127,12 @@ async function start() {
   const mongoose = require('mongoose');
   const app = require('./app');
   app.set('trust proxy', config.proxyHops === 0 ? false : config.proxyHops);
-  attachFrontend(app, express, dist, () => mongoose.connection.readyState === 1);
+  const isReady = () => mongoose.connection.readyState === 1;
+  attachFrontend(app, express, dist, isReady, true);
+  const previewApp = createPreviewApp(express, app, previewPassword, isReady);
   try {
     await mongoose.connect(config.mongoUri, { serverSelectionTimeoutMS: 15000 });
-    const listener = app.listen(config.port, '0.0.0.0', () => console.log('SkillPath production web service listening.'));
+    const listener = previewApp.listen(config.port, '0.0.0.0', () => console.log('SkillPath production web service listening.'));
     listener.on('error', async () => {
       console.error('Production listener failed.');
       await mongoose.disconnect().catch(() => {});
@@ -111,4 +160,4 @@ if (require.main === module) {
     process.exitCode = 1;
   });
 }
-module.exports = { readConfig, attachFrontend };
+module.exports = { readConfig, attachFrontend, readPreviewPassword, createPreviewGate, createPreviewApp };
