@@ -1,0 +1,21 @@
+.sp-chat { margin-bottom: 24px; text-align: left; }
+.sp-chat .question-number { display: flex; gap: 8px; align-items: center; }
+.sp-chat-suggestions { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0; }
+.sp-chat-suggestions button { white-space: normal; text-align: left; }
+.sp-chat-log { display: flex; flex-direction: column; gap: 16px; max-height: 560px; overflow-y: auto; padding: 14px; border: 1px solid #383347; border-radius: 12px; background: #10121c; }
+.sp-chat-empty { color: #c0bacf; margin: 8px 0; }
+.sp-chat-turn { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.sp-chat-user, .sp-chat-answer { padding: 14px; border-radius: 12px; color: #f1edf9; overflow-wrap: anywhere; max-width: 100%; }
+.sp-chat-user { align-self: flex-end; background: #392b60; width: fit-content; }
+.sp-chat-answer { align-self: flex-start; background: #202334; }
+.sp-chat-user p, .sp-chat-answer p { margin: 6px 0 0; color: #e1dced; line-height: 1.6; }
+.sp-chat-answer ul { margin: 10px 0 0; padding-left: 22px; line-height: 1.7; }
+.sp-chat-answer a { color: #d4c5ff; text-decoration: underline; }
+.sp-chat-form { margin-top: 18px; }
+.sp-chat-form label { display: block; margin-bottom: 8px; }
+.sp-chat-input-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.sp-chat-input-row input { flex: 1 1 220px; min-width: 0; padding: 12px; background: #10121c; color: #f1edf9; border: 1px solid #71658e; border-radius: 8px; font: inherit; }
+.sp-chat-footer { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-top: 12px; }
+.sp-chat-footer p { flex: 1 1 220px; text-align: left; }
+.sp-chat-footer button { display: inline-flex; gap: 6px; align-items: center; }
+.sp-chat button:focus-visible, .sp-chat input:focus-visible, .sp-chat a:focus-visible { outline: 2px solid #c9b6ff; outline-offset: 3px; }

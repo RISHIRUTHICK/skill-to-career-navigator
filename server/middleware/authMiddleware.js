@@ -1,98 +1,38 @@
 const jwt = require("jsonwebtoken");
+const User = require("../models/User");
+const AuthSession = require("../models/AuthSession");
+const { readSessionCookie } = require("./browserSession");
 
-function protect(req, res, next) {
+module.exports = async function protect(req, res, next) {
+  const unauthorized = () => res.status(401).json({ success: false, message: "Please log in again." });
+  const token = readSessionCookie(req);
+  const marker = req.headers["x-skillpath-session"];
+  if (!token || typeof marker !== "string" || !/^[a-f0-9-]{36}$/i.test(marker)) return unauthorized();
+  const secret = process.env.JWT_SECRET;
+  if (!secret) return res.status(503).json({ success: false, message: "Authentication unavailable." });
+  let payload;
   try {
-    const authorizationHeader =
-      req.headers.authorization;
-
-    if (
-      !authorizationHeader ||
-      !authorizationHeader.startsWith(
-        "Bearer "
-      )
-    ) {
-      return res.status(401).json({
-        success: false,
-        message:
-          "Authentication required.",
-      });
-    }
-
-    const token =
-      authorizationHeader
-        .split(" ")[1]
-        ?.trim();
-
-    if (!token) {
-      return res.status(401).json({
-        success: false,
-        message:
-          "Authentication token is missing.",
-      });
-    }
-
-    if (!process.env.JWT_SECRET) {
-      console.error(
-        "JWT_SECRET is missing."
-      );
-
-      return res.status(500).json({
-        success: false,
-        message:
-          "Authentication service is unavailable.",
-      });
-    }
-
-    const decoded = jwt.verify(
-      token,
-      process.env.JWT_SECRET
-    );
-
-    if (!decoded?.userId) {
-      return res.status(401).json({
-        success: false,
-        message:
-          "Invalid authentication token.",
-      });
-    }
-
-    req.userId = decoded.userId;
-
-    next();
-  } catch (error) {
-    if (
-      error.name ===
-      "TokenExpiredError"
-    ) {
-      return res.status(401).json({
-        success: false,
-        message:
-          "Your session has expired. Please log in again.",
-      });
-    }
-
-    if (
-      error.name ===
-      "JsonWebTokenError"
-    ) {
-      return res.status(401).json({
-        success: false,
-        message:
-          "Invalid authentication token.",
-      });
-    }
-
-    console.error(
-      "Authentication error:",
-      error.message
-    );
-
-    res.status(401).json({
-      success: false,
-      message:
-        "Authentication failed.",
-    });
+    payload = jwt.verify(token, secret, { algorithms: ["HS256"], issuer: "skillpath", audience: "skillpath-browser" });
+  } catch {
+    return unauthorized();
   }
-}
-
-module.exports = protect;
+  if (!payload || typeof payload.userId !== "string" || !/^[a-f0-9]{24}$/i.test(payload.userId) ||
+      typeof payload.jti !== "string" || payload.jti !== marker || !/^[a-f0-9-]{36}$/i.test(payload.jti) ||
+      !Number.isSafeInteger(payload.sessionVersion) || payload.sessionVersion < 0 ||
+      !Number.isFinite(payload.exp) || payload.exp <= Date.now() / 1000) return unauthorized();
+  try {
+    const user = await User.findById(payload.userId).select("+sessionVersion").lean();
+    if (!user || (user.sessionVersion ?? 0) !== payload.sessionVersion) return unauthorized();
+    const session = await AuthSession.exists({
+      user: payload.userId, sessionId: payload.jti,
+      version: payload.sessionVersion, expiresAt: { $gt: new Date() },
+    });
+    if (!session) return unauthorized();
+  } catch {
+    return res.status(503).json({ success: false, message: "Authentication temporarily unavailable." });
+  }
+  req.userId = payload.userId;
+  req.sessionId = payload.jti;
+  req.sessionVersion = payload.sessionVersion;
+  return next();
+};

@@ -40,6 +40,8 @@ async function fetchWithTimeout(
   try {
     return await fetch(url, {
       ...options,
+      credentials: "include",
+      cache: "no-store",
       signal: controller.signal,
     });
   } finally {
@@ -278,7 +280,8 @@ function Register() {
               method: "POST",
 
               headers: {
-                "Content-Type":
+                "X-SkillPath-Request": "1",
+                  "Content-Type":
                   "application/json",
               },
 

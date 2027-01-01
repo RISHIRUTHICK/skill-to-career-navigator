@@ -21,13 +21,13 @@ import {
 vi.mock(
   "../utils/auth",
   () => ({
-    getAuthToken: vi.fn(),
+    getSessionMarker: vi.fn(),
     clearAuthSession: vi.fn(),
   })
 );
 
 import {
-  getAuthToken,
+  getSessionMarker,
 } from "../utils/auth";
 
 import Roadmap from "../Pages/Roadmap";
@@ -79,7 +79,7 @@ describe("Roadmap page", () => {
 
     localStorage.clear();
 
-    getAuthToken.mockReturnValue(
+    getSessionMarker.mockReturnValue(
       "test-token"
     );
 

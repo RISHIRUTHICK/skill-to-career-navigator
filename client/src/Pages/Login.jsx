@@ -8,647 +8,144 @@ import {
   LockKeyhole,
   Mail,
 } from "lucide-react";
-
-import { useState } from "react";
-
+import { useEffect, useRef, useState } from "react";
+import { getSessionMarker, hasAuthSession, verifyAuthSession } from "../utils/auth";
 import "../App.css";
 
-import {
-  clearAuthSession,
-} from "../utils/auth";
-
-import {
-  syncPendingAssessment,
-} from "../utils/syncAssessment";
-
-import {
-  loadUserRoadmapProgress,
-} from "../utils/roadmapProgress";
-
-const API_BASE_URL =
-  import.meta.env.VITE_API_URL ||
-  "http://localhost:5000";
-
-const REQUEST_TIMEOUT_MS =
-  60000;
-
-/* ======================================
-   FETCH WITH TIMEOUT
-====================================== */
-
-async function fetchWithTimeout(
-  url,
-  options = {},
-  timeout =
-    REQUEST_TIMEOUT_MS
-) {
-  const controller =
-    new AbortController();
-
-  const timeoutId =
-    window.setTimeout(
-      () => {
-        controller.abort();
-      },
-      timeout
-    );
-
-  try {
-    return await fetch(
-      url,
-      {
-        ...options,
-
-        signal:
-          controller.signal,
-      }
-    );
-  } finally {
-    window.clearTimeout(
-      timeoutId
-    );
-  }
-}
-
-/* ======================================
-   FRIENDLY REQUEST ERROR
-====================================== */
-
-function getFriendlyRequestError(
-  error
-) {
-  if (
-    error?.name ===
-    "AbortError"
-  ) {
-    return (
-      "SkillPath is taking longer than expected to respond. " +
-      "Please try again in a moment."
-    );
-  }
-
-  if (
-    error instanceof TypeError ||
-    error?.message ===
-      "Failed to fetch"
-  ) {
-    return (
-      "Unable to connect to the SkillPath server. " +
-      "Check your internet connection and try again."
-    );
-  }
-
-  return (
-    error?.message ||
-    "Unable to login."
-  );
-}
-
-/* ======================================
-   CLEAR USER-SPECIFIC LOCAL DATA
-====================================== */
-
-function clearCareerData() {
-  localStorage.removeItem(
-    "skillPathAssessment"
-  );
-
-  localStorage.removeItem(
-    "skillPathAssessmentId"
-  );
-
-  localStorage.removeItem(
-    "skillPathRoadmapProgress"
-  );
-
-  localStorage.removeItem(
-    "skillPathSyncPending"
-  );
-
-  localStorage.removeItem(
-    "skillPathRoadmapSyncPending"
-  );
-}
-
-/* ======================================
-   LOAD LOGGED-IN USER ASSESSMENT
-====================================== */
-
-async function loadUserAssessment(
-  token,
-  userId
-) {
-  const previousAssessmentId =
-    localStorage.getItem(
-      "skillPathAssessmentId"
-    );
-
-  const response =
-    await fetchWithTimeout(
-      `${API_BASE_URL}/api/assessments/latest`,
-      {
-        method: "GET",
-
-        headers: {
-          Authorization:
-            `Bearer ${token}`,
-        },
-      }
-    );
-
-  let data
-
-  try {
-    data =
-      await response.json();
-  } catch {
-    throw new Error(
-      "The server returned an invalid response."
-    );
-  }
-
-  // ======================================
-  // USER HAS NO ASSESSMENT
-  // ======================================
-
-  if (
-    response.status === 404
-  ) {
-    clearCareerData();
-
-    localStorage.setItem(
-      "skillPathLocalUserId",
-      String(userId)
-    );
-
-    return null;
-  }
-
-  // ======================================
-  // INVALID / EXPIRED TOKEN
-  // ======================================
-
-  if (
-    response.status === 401
-  ) {
-    clearAuthSession();
-
-    throw new Error(
-      "Your login session is invalid. Please log in again."
-    );
-  }
-
-  // ======================================
-  // OTHER SERVER ERROR
-  // ======================================
-
-  if (!response.ok) {
-    throw new Error(
-      data?.message ||
-        "Unable to load your assessment."
-    );
-  }
-
-  const assessment =
-    data?.assessment;
-
-  if (!assessment) {
-    throw new Error(
-      "Assessment data is missing."
-    );
-  }
-
-  // ======================================
-  // PREVENT OLD ROADMAP MIXING
-  // ======================================
-
-  const serverAssessmentId =
-    String(
-      assessment._id || ""
-    );
-
-  if (
-    previousAssessmentId &&
-    serverAssessmentId &&
-    previousAssessmentId !==
-      serverAssessmentId
-  ) {
-    localStorage.removeItem(
-      "skillPathRoadmapProgress"
-    );
-
-    localStorage.removeItem(
-      "skillPathRoadmapSyncPending"
-    );
-  }
-
-  // ======================================
-  // CONVERT DATABASE ASSESSMENT
-  // TO FRONTEND FORMAT
-  // ======================================
-
-  const localAssessment = {
-    education:
-      assessment.education,
-
-    technicalSkills:
-      Array.isArray(
-        assessment.technicalSkills
-      )
-        ? assessment.technicalSkills
-        : [],
-
-    experience:
-      assessment.experience,
-
-    problemSolving:
-      assessment.problemSolving,
-
-    careerInterest:
-      assessment.careerInterest,
-
-    goal:
-      assessment.goal,
-
-    completedAt:
-      assessment.createdAt ||
-      assessment.updatedAt ||
-      new Date().toISOString(),
-  };
-
-  // ======================================
-  // SAVE THIS USER'S ASSESSMENT
-  // ======================================
-
-  localStorage.setItem(
-    "skillPathAssessment",
-    JSON.stringify(
-      localAssessment
-    )
-  );
-
-  if (serverAssessmentId) {
-    localStorage.setItem(
-      "skillPathAssessmentId",
-      serverAssessmentId
-    );
-  }
-
-  localStorage.setItem(
-    "skillPathLocalUserId",
-    String(userId)
-  );
-
-  localStorage.removeItem(
-    "skillPathSyncPending"
-  );
-
-  console.log(
-    "User assessment loaded successfully."
-  );
-
-  return assessment;
-}
-
-/* ======================================
-   LOGIN PAGE
-====================================== */
+const API_BASE_URL = (
+  import.meta.env.VITE_API_URL || "http://localhost:5000"
+).replace(/\/+$/, "");
+const REQUEST_TIMEOUT_MS = 60000;
 
 function Login() {
-  const [
-    email,
-    setEmail,
-  ] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [checkingSession, setCheckingSession] = useState(() => hasAuthSession());
+  const [loadingMessage, setLoadingMessage] = useState("");
+  const [error, setError] = useState("");
+  const activeRequest = useRef(null);
 
-  const [
-    password,
-    setPassword,
-  ] = useState("");
+  useEffect(() => {
+    let active = true;
 
-  const [
-    showPassword,
-    setShowPassword,
-  ] = useState(false);
+    // A restored browser-history snapshot must not retain a visible password
+    // or an outdated loading state. Reload and verify the session again.
+    function handlePageShow(event) {
+      if (event.persisted) window.location.reload();
+    }
+    window.addEventListener("pageshow", handlePageShow);
 
-  const [
-    isSubmitting,
-    setIsSubmitting,
-  ] = useState(false);
-
-  const [
-    loadingMessage,
-    setLoadingMessage,
-  ] = useState("");
-
-  const [
-    error,
-    setError,
-  ] = useState("");
-
-  // ======================================
-  // VALIDATION
-  // ======================================
-
-  const cleanEmail =
-    email
-      .trim()
-      .toLowerCase();
-
-  const canSubmit =
-    cleanEmail.length > 0 &&
-    password.length > 0 &&
-    !isSubmitting;
-
-  // ======================================
-  // LOGIN
-  // ======================================
-
-  const handleSubmit =
-    async (event) => {
-      event.preventDefault();
-
-      if (
-        isSubmitting ||
-        !canSubmit
-      ) {
-        return;
-      }
-
-      setError("");
-      setLoadingMessage("");
-
-      // ======================================
-      // EMAIL
-      // ======================================
-
-      if (!cleanEmail) {
-        setError(
-          "Please enter your email address."
-        );
-
-        return;
-      }
-
-      // ======================================
-      // PASSWORD
-      // ======================================
-
-      if (!password) {
-        setError(
-          "Please enter your password."
-        );
-
-        return;
-      }
-
-      // ======================================
-      // EMAIL FORMAT
-      // ======================================
-
-      const emailPattern =
-        /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-      if (
-        !emailPattern.test(
-          cleanEmail
-        )
-      ) {
-        setError(
-          "Please enter a valid email address."
-        );
-
-        return;
-      }
-
-      setIsSubmitting(true);
-
-      setLoadingMessage(
-        "Connecting securely to SkillPath..."
-      );
-
-      // ======================================
-      // RENDER COLD START MESSAGE
-      // ======================================
-
-      const slowServerTimer =
-        window.setTimeout(
-          () => {
-            setLoadingMessage(
-              "SkillPath is starting the server. The first request may take a few extra seconds."
-            );
-          },
-          4000
-        );
-
+    async function checkExistingSession() {
+      if (!hasAuthSession()) return;
       try {
-        // ======================================
-        // LOGIN REQUEST
-        // ======================================
-
-        const response =
-          await fetchWithTimeout(
-            `${API_BASE_URL}/api/auth/login`,
-            {
-              method: "POST",
-
-              headers: {
-                "Content-Type":
-                  "application/json",
-              },
-
-              body:
-                JSON.stringify({
-                  email:
-                    cleanEmail,
-
-                  password,
-                }),
-            }
-          );
-
-        window.clearTimeout(
-          slowServerTimer
-        );
-
-        let data = null;
-
-        try {
-          data =
-            await response.json();
-        } catch {
-          throw new Error(
-            "The server returned an invalid response."
-          );
+        const result = await verifyAuthSession();
+        if (!active) return;
+        if (result?.success === true && !result.offline && result.user?.id) {
+          window.location.replace("/dashboard");
+          return;
         }
+      } catch {
+        // A failed verification never grants access to a private page.
+      }
+      if (active) setCheckingSession(false);
+    }
+    void checkExistingSession();
 
-        if (!response.ok) {
-          throw new Error(
-            data?.message ||
-              "Unable to login."
-          );
-        }
+    return () => {
+      active = false;
+      activeRequest.current?.abort();
+      window.removeEventListener("pageshow", handlePageShow);
+    };
+  }, []);
 
-        if (
-          !data?.token ||
-          !data?.user?.id
-        ) {
-          throw new Error(
-            "Invalid login response."
-          );
-        }
+  const cleanEmail = email.trim().toLowerCase();
+  const busy = isSubmitting || checkingSession;
+  const canSubmit = cleanEmail.length > 0 && password.length > 0 && !busy;
 
-        const currentUserId =
-          String(
-            data.user.id
-          );
+  async function handleSubmit(event) {
+    event.preventDefault();
+    if (!canSubmit || activeRequest.current) return;
 
-        setLoadingMessage(
-          "Login successful. Restoring your SkillPath data..."
-        );
+    setError("");
+    setLoadingMessage("");
+    const at = cleanEmail.indexOf("@");
+    const domain = cleanEmail.slice(at + 1);
+    if (cleanEmail.length > 254 || /\s/.test(cleanEmail) || at < 1 ||
+        at !== cleanEmail.lastIndexOf("@") || domain.lastIndexOf(".") < 1 ||
+        domain.endsWith(".")) {
+      setError("Please enter a valid email address.");
+      return;
+    }
 
-        // ======================================
-        // CHECK PREVIOUS LOCAL USER
-        // ======================================
+    const previousMarker = getSessionMarker();
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    setShowPassword(false);
+    setIsSubmitting(true);
+    setLoadingMessage("Connecting securely to SkillPath...");
+    let navigating = false;
 
-        const previousLocalUserId =
-          localStorage.getItem(
-            "skillPathLocalUserId"
-          );
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/auth/login`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "X-SkillPath-Request": "1", "Content-Type": "application/json" },
+        body: JSON.stringify({ email: cleanEmail, password }),
+        signal: controller.signal,
+        cache: "no-store",
+      });
+      let data;
+      try {
+        data = await response.json();
+      } catch (parseError) {
+  if (controller.signal.aborted) throw parseError;
 
-        if (
-          previousLocalUserId &&
-          previousLocalUserId !==
-            currentUserId
-        ) {
-          clearCareerData();
-        }
+  throw new Error("The server returned an invalid response.", {
+    cause: parseError,
+  });
+      }
+      if (controller.signal.aborted) return;
+      if (!response.ok) {
+        throw new Error(data?.message || "Unable to login.");
+      }
+      if (data?.success !== true || typeof data.sessionMarker !== "string" ||
+          !/^[a-f0-9-]{36}$/i.test(data.sessionMarker) || !data.user?.id) {
+        throw new Error("Invalid login response.");
+      }
+      if (getSessionMarker() !== previousMarker) {
+        throw new Error("Your session changed in another tab. Please reload and try again.");
+      }
 
-        // ======================================
-        // SAVE AUTH SESSION
-        // ======================================
-
-        localStorage.setItem(
-          "skillPathAuthToken",
-          data.token
-        );
-
-        localStorage.setItem(
-          "skillPathUser",
-          JSON.stringify(
-            data.user
-          )
-        );
-
-        console.log(
-          "Login successful."
-        );
-
-        // ======================================
-        // SYNC PENDING ASSESSMENT
-        // ======================================
-
-        const hasPendingAssessment =
-          localStorage.getItem(
-            "skillPathSyncPending"
-          ) === "true";
-
-        if (
-          hasPendingAssessment
-        ) {
-          setLoadingMessage(
-            "Syncing your latest assessment..."
-          );
-
-          const syncResult =
-            await syncPendingAssessment();
-
-          if (
-            syncResult?.reason ===
-            "authentication-expired"
-          ) {
-            throw new Error(
-              "Your login session could not be verified. Please log in again."
-            );
-          }
-        }
-
-        // ======================================
-        // LOAD THIS USER'S ASSESSMENT
-        // ======================================
-
-        setLoadingMessage(
-          "Loading your career assessment..."
-        );
-
-        await loadUserAssessment(
-          data.token,
-          currentUserId
-        );
-
-        // ======================================
-        // LOAD THIS USER'S ROADMAP
-        // ======================================
-
-        setLoadingMessage(
-          "Restoring your roadmap progress..."
-        );
-
-        const roadmapResult =
-          await loadUserRoadmapProgress();
-
-        if (
-          roadmapResult?.reason ===
-          "authentication-expired"
-        ) {
-          throw new Error(
-            "Your login session has expired. Please log in again."
-          );
-        }
-
-        console.log(
-          "User roadmap progress restored."
-        );
-
-        // ======================================
-        // REMEMBER LOCAL DATA OWNER
-        // ======================================
-
-        localStorage.setItem(
-          "skillPathLocalUserId",
-          currentUserId
-        );
-
-        // ======================================
-        // DASHBOARD
-        // ======================================
-
-        setLoadingMessage(
-          "Opening your dashboard..."
-        );
-
-        window.location.href =
-          "/dashboard";
-      } catch (requestError) {
-        window.clearTimeout(
-          slowServerTimer
-        );
-
-        console.error(
-          "Login failed:",
-          requestError
-        );
-
-        setError(
-          getFriendlyRequestError(
-            requestError
-          )
-        );
-
+      localStorage.setItem("skillPathUser", JSON.stringify(data.user));
+      localStorage.removeItem("skillPathAuthToken");
+      localStorage.setItem("skillPathSessionMarker", data.sessionMarker);
+      setPassword("");
+      setShowPassword(false);
+      setLoadingMessage("Opening your dashboard...");
+      // Dashboard verifies the session, syncs the account's pending reports,
+      // and loads the account-specific report and learning progress.
+      window.location.replace("/dashboard");
+      navigating = true;
+    } catch (requestError) {
+      setPassword("");
+      setShowPassword(false);
+      setError(controller.signal.aborted || requestError?.name === "AbortError"
+        ? "SkillPath is taking longer than expected. Please try again."
+        : requestError instanceof TypeError
+          ? "Unable to connect to SkillPath. Check that the backend is running."
+          : requestError?.message || "Unable to login.");
+    } finally {
+      window.clearTimeout(timeout);
+      if (activeRequest.current === controller) activeRequest.current = null;
+      if (!navigating) {
         setLoadingMessage("");
-
         setIsSubmitting(false);
       }
-    };
+    }
+  }
 
   return (
     <div className="auth-page">
@@ -665,7 +162,7 @@ function Login() {
           type="button"
           className="auth-back-button"
           disabled={
-            isSubmitting
+            busy
           }
           onClick={() => {
             window.location.href =
@@ -761,10 +258,10 @@ function Login() {
                   value={email}
                   required
                   disabled={
-                    isSubmitting
+                    busy
                   }
                   placeholder="you@example.com"
-                  autoComplete="email"
+                  autoComplete="username"
                   onChange={(
                     event
                   ) => {
@@ -813,7 +310,7 @@ function Login() {
                   }
                   required
                   disabled={
-                    isSubmitting
+                    busy
                   }
                   placeholder="Enter your password"
                   autoComplete="current-password"
@@ -835,7 +332,7 @@ function Login() {
                   type="button"
                   className="auth-password-toggle"
                   disabled={
-                    isSubmitting
+                    busy
                   }
                   aria-label={
                     showPassword
@@ -868,9 +365,9 @@ function Login() {
                 LOADING STATUS
             ====================================== */}
 
-            {isSubmitting &&
-              loadingMessage && (
-                <div className="auth-loading-message">
+            {busy &&
+              (checkingSession || loadingMessage) && (
+                <div className="auth-loading-message" role="status">
 
                   <LoaderCircle
                     size={18}
@@ -878,7 +375,7 @@ function Login() {
                   />
 
                   <span>
-                    {loadingMessage}
+                    {checkingSession ? "Verifying your existing session..." : loadingMessage}
                   </span>
 
                 </div>
@@ -889,7 +386,7 @@ function Login() {
             ====================================== */}
 
             {error && (
-              <div className="auth-message auth-error">
+              <div className="auth-message auth-error" role="alert">
                 {error}
               </div>
             )}
@@ -905,7 +402,7 @@ function Login() {
                 !canSubmit
               }
             >
-              {isSubmitting ? (
+              {busy ? (
                 <>
                   <LoaderCircle
                     size={18}
@@ -940,7 +437,7 @@ function Login() {
             <button
               type="button"
               disabled={
-                isSubmitting
+                busy
               }
               onClick={() => {
                 window.location.href =

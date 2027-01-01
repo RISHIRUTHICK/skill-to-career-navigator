@@ -1,354 +1,83 @@
-const API_BASE_URL =
-  import.meta.env.VITE_API_URL ||
-  "http://localhost:5000";
+const API_BASE_URL = (import.meta.env.VITE_API_URL || "http://localhost:5000").replace(/\/+$/, "");
+const SESSION_TIMEOUT_MS = 15000;
+let logoutInProgress = false;
 
-const SESSION_TIMEOUT_MS =
-  60000;
-
-// ======================================
-// GET TOKEN
-// ======================================
-
-export function getAuthToken() {
-  return localStorage.getItem(
-    "skillPathAuthToken"
-  );
+// Migration: never use or transmit a JWT left by an older frontend.
+localStorage.removeItem("skillPathAuthToken");
+export function getSessionMarker() {
+  return localStorage.getItem("skillPathSessionMarker");
 }
-
-// ======================================
-// GET SAVED USER
-// ======================================
-
 export function getSavedUser() {
   try {
-    const savedUser =
-      localStorage.getItem(
-        "skillPathUser"
-      );
-
-    if (!savedUser) {
-      return null;
-    }
-
-    const parsedUser =
-      JSON.parse(savedUser);
-
-    if (
-      !parsedUser ||
-      !parsedUser.id
-    ) {
-      return null;
-    }
-
-    return parsedUser;
-  } catch (error) {
-    console.error(
-      "Unable to read saved user:",
-      error
-    );
-
-    return null;
-  }
+    const user = JSON.parse(localStorage.getItem("skillPathUser") || "null");
+    return user?.id ? user : null;
+  } catch { return null; }
 }
-
-// ======================================
-// CHECK LOCAL SESSION
-// ======================================
-
 export function hasAuthSession() {
-  const token =
-    getAuthToken();
-
-  const user =
-    getSavedUser();
-
-  return Boolean(
-    token &&
-    user &&
-    user.id
-  );
+  return Boolean(getSessionMarker() && getSavedUser()?.id);
 }
-
-// ======================================
-// FETCH WITH TIMEOUT
-// ======================================
-
-async function fetchWithTimeout(
-  url,
-  options = {},
-  timeout = SESSION_TIMEOUT_MS
-) {
-  const controller =
-    new AbortController();
-
-  const timeoutId =
-    window.setTimeout(() => {
-      controller.abort();
-    }, timeout);
-
-  try {
-    return await fetch(
-      url,
-      {
-        ...options,
-
-        signal:
-          controller.signal,
-      }
-    );
-  } finally {
-    window.clearTimeout(
-      timeoutId
-    );
-  }
-}
-
-// ======================================
-// LOCAL OFFLINE FALLBACK
-// ======================================
-
-function getOfflineSession(
-  reason = "network-unavailable"
-) {
-  const localUser =
-    getSavedUser();
-
-  const localSessionExists =
-    hasAuthSession();
-
-  /*
-    A temporary network/backend problem
-    should not immediately remove a
-    previously valid local session.
-  */
-
-  if (
-    localSessionExists &&
-    localUser
-  ) {
-    return {
-      success: true,
-      user: localUser,
-      offline: true,
-      reason,
-    };
-  }
-
-  return {
-    success: false,
-    user: null,
-    offline: true,
-    reason,
-  };
-}
-
-// ======================================
-// VERIFY TOKEN WITH BACKEND
-// ======================================
-
-export async function verifyAuthSession() {
-  const token =
-    getAuthToken();
-
-  // ======================================
-  // NO LOCAL TOKEN
-  // ======================================
-
-  if (!token) {
-    return {
-      success: false,
-      user: null,
-      offline: false,
-      reason: "missing-token",
-    };
-  }
-
-  // ======================================
-  // BROWSER REPORTS OFFLINE
-  // ======================================
-
-  if (
-    typeof navigator !==
-      "undefined" &&
-    navigator.onLine === false
-  ) {
-    console.warn(
-      "SkillPath is offline. Using the saved session."
-    );
-
-    return getOfflineSession(
-      "offline"
-    );
-  }
-
-  try {
-    // ======================================
-    // VERIFY SESSION
-    // ======================================
-
-    const response =
-      await fetchWithTimeout(
-        `${API_BASE_URL}/api/auth/me`,
-        {
-          method: "GET",
-
-          headers: {
-            Authorization:
-              `Bearer ${token}`,
-          },
-        }
-      );
-
-    let data = null;
-
-    try {
-      data =
-        await response.json();
-    } catch (error) {
-      console.warn(
-        "Unable to read authentication response:",
-        error
-      );
-
-      /*
-        Do not destroy the local session
-        because of a temporary malformed
-        server/proxy response.
-      */
-
-      return getOfflineSession(
-        "invalid-response"
-      );
-    }
-
-    // ======================================
-    // TOKEN INVALID OR EXPIRED
-    // ======================================
-
-    if (
-      response.status === 401 ||
-      response.status === 403
-    ) {
-      clearAuthSession();
-
-      return {
-        success: false,
-        user: null,
-        offline: false,
-        reason:
-          response.status === 401
-            ? "authentication-expired"
-            : "authentication-forbidden",
-        message:
-          data?.message ||
-          "Your session is no longer valid.",
-      };
-    }
-
-    // ======================================
-    // TEMPORARY SERVER ERROR
-    // ======================================
-
-    if (!response.ok) {
-      console.warn(
-        "Authentication server returned:",
-        response.status
-      );
-
-      return getOfflineSession(
-        "server-unavailable"
-      );
-    }
-
-    // ======================================
-    // USER MISSING FROM RESPONSE
-    // ======================================
-
-    if (
-      !data?.user ||
-      !data.user.id
-    ) {
-      console.warn(
-        "Authentication response did not include a valid user."
-      );
-
-      return getOfflineSession(
-        "invalid-response"
-      );
-    }
-
-    // ======================================
-    // REFRESH LOCAL USER
-    // ======================================
-
-    localStorage.setItem(
-      "skillPathUser",
-      JSON.stringify(
-        data.user
-      )
-    );
-
-    return {
-      success: true,
-      user: data.user,
-      offline: false,
-      reason: "verified",
-    };
-  } catch (error) {
-    // ======================================
-    // REQUEST TIMEOUT
-    // ======================================
-
-    if (
-      error?.name ===
-      "AbortError"
-    ) {
-      console.warn(
-        "Authentication verification timed out."
-      );
-
-      return getOfflineSession(
-        "request-timeout"
-      );
-    }
-
-    // ======================================
-    // NETWORK / BACKEND UNAVAILABLE
-    // ======================================
-
-    console.warn(
-      "Unable to verify login session:",
-      error?.message ||
-        error
-    );
-
-    return getOfflineSession(
-      "network-unavailable"
-    );
-  }
-}
-
-// ======================================
-// CLEAR AUTH SESSION
-// ======================================
-
 export function clearAuthSession() {
-  localStorage.removeItem(
-    "skillPathAuthToken"
-  );
-
-  localStorage.removeItem(
-    "skillPathUser"
-  );
+  localStorage.removeItem("skillPathSessionMarker");
+  localStorage.removeItem("skillPathAuthToken");
+  localStorage.removeItem("skillPathUser");
 }
-
-// ======================================
-// LOGOUT
-// ======================================
-
-export function logoutUser() {
+function failedSession(reason, message, offline = false) {
+  return { success: false, user: null, offline, reason, message };
+}
+export async function verifyAuthSession() {
+  const marker = getSessionMarker();
+  const id = getSavedUser()?.id;
+  if (!marker || !id) return failedSession("missing-session", "Please log in again.");
+  const sameSession = () => getSessionMarker() === marker && String(getSavedUser()?.id) === String(id);
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), SESSION_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/auth/me`, {
+      credentials: "include", headers: { "X-SkillPath-Request": "1", "X-SkillPath-Session": marker },
+      cache: "no-store", signal: controller.signal,
+    });
+    if (!sameSession()) return failedSession("session-changed", "Your session changed. Please verify again.");
+    if ([401, 403, 404].includes(response.status)) {
+      clearAuthSession();
+      return failedSession("authentication-expired", "Please log in again.");
+    }
+    if (!response.ok) return failedSession("server-unavailable", "Unable to verify your account. Please retry.", true);
+    const data = await response.json();
+    if (!sameSession()) return failedSession("session-changed", "Your session changed. Please verify again.");
+    if (data?.success !== true || !data.user?.id) return failedSession("invalid-response", "Invalid authentication response.");
+    if (String(data.user.id) !== String(id)) {
+      clearAuthSession();
+      return failedSession("account-mismatch", "Account verification failed.");
+    }
+    localStorage.setItem("skillPathUser", JSON.stringify(data.user));
+    return { success: true, user: data.user, offline: false, reason: "verified" };
+  } catch (error) {
+    return failedSession(error?.name === "AbortError" ? "request-timeout" : "network-unavailable", "Unable to verify your account. Please retry.", true);
+  } finally { window.clearTimeout(timeout); }
+}
+export async function logoutUser() {
+  if (logoutInProgress) return;
+  logoutInProgress = true;
+  const marker = getSessionMarker();
   clearAuthSession();
-
-  window.location.href =
-    "/login";
+  let revoked = !marker;
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 5000);
+  try {
+    if (marker) {
+      const response = await fetch(`${API_BASE_URL}/api/auth/logout`, {
+        method: "POST", credentials: "include", headers: { "X-SkillPath-Request": "1", "X-SkillPath-Session": marker, "Content-Type": "application/json" },
+        body: "{}", cache: "no-store", signal: controller.signal, keepalive: true,
+      });
+      revoked = response.ok && (await response.json())?.success === true;
+    }
+  } catch { /* The browser marker is cleared; the server may still have a session. */ }
+  finally {
+    window.clearTimeout(timeout);
+    logoutInProgress = false;
+    if (!getSessionMarker()) {
+      if (!revoked) window.alert("Local sign-in data was cleared, but server logout could not be confirmed. Reconnect and change your password if you need to revoke all previous sessions.");
+      window.location.replace("/login");
+    }
+  }
 }

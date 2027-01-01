@@ -1,526 +1,85 @@
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-} from "vitest";
-
-import request from "supertest";
-import mongoose from "mongoose";
-import jwt from "jsonwebtoken";
-import bcrypt from "bcryptjs";
-
-import {
-  MongoMemoryServer,
-} from "mongodb-memory-server";
-
-import app from "../app.js";
-
-import User from "../models/User.js";
-import Assessment from "../models/Assessment.js";
-import RoadmapProgress from "../models/RoadmapProgress.js";
-
-let mongoServer;
-
-let testUser;
-let token;
-
-const CURRENT_PASSWORD =
-  "password123";
-
-const NEW_PASSWORD =
-  "newpassword123";
-
-// ======================================
-// TEST JWT SECRET
-// ======================================
-
-process.env.JWT_SECRET =
-  "skillpath-test-jwt-secret";
-
-// ======================================
-// CREATE TEST JWT
-// ======================================
-
-function createTestToken(userId) {
-  return jwt.sign(
-    {
-      userId:
-        userId.toString(),
-    },
-    process.env.JWT_SECRET,
-    {
-      expiresIn: "1h",
-    }
-  );
-}
-
-// ======================================
-// TEMPORARY DATABASE
-// ======================================
-
-beforeAll(
-  async () => {
-    mongoServer =
-      await MongoMemoryServer.create();
-
-    await mongoose.connect(
-      mongoServer.getUri()
-    );
-  },
-  300000
-);
-
-// ======================================
-// CREATE USER BEFORE EACH TEST
-// ======================================
-
-beforeEach(
-  async () => {
-    const passwordHash =
-      await bcrypt.hash(
-        CURRENT_PASSWORD,
-        4
-      );
-
-    testUser =
-      await User.create({
-        name:
-          "Test User",
-
-        email:
-          "test@example.com",
-
-        passwordHash,
-      });
-
-    token =
-      createTestToken(
-        testUser._id
-      );
-  }
-);
-
-// ======================================
-// CLEAN DATABASE
-// ======================================
-
-afterEach(
-  async () => {
-    await Promise.all([
-      User.deleteMany({}),
-      Assessment.deleteMany({}),
-      RoadmapProgress.deleteMany({}),
-    ]);
-  }
-);
-
-// ======================================
-// CLOSE TEST DATABASE
-// ======================================
-
-afterAll(
-  async () => {
-    await mongoose.disconnect();
-
-    if (mongoServer) {
-      await mongoServer.stop();
-    }
-  },
-  30000
-);
-
-describe(
-  "Account Management API",
-  () => {
-
-    // ======================================
-    // TEST 1: UPDATE PROFILE
-    // ======================================
-
-    it(
-      "updates the authenticated user's name",
-      async () => {
-        const response =
-          await request(app)
-            .put(
-              "/api/auth/profile"
-            )
-            .set(
-              "Authorization",
-              `Bearer ${token}`
-            )
-            .send({
-              name:
-                "Updated User",
-            });
-
-        expect(
-          response.status
-        ).toBe(200);
-
-        expect(
-          response.body.success
-        ).toBe(true);
-
-        expect(
-          response.body.message
-        ).toBe(
-          "Profile updated successfully."
-        );
-
-        expect(
-          response.body.user.name
-        ).toBe(
-          "Updated User"
-        );
-
-        expect(
-          response.body.user.email
-        ).toBe(
-          "test@example.com"
-        );
-
-        const updatedUser =
-          await User.findById(
-            testUser._id
-          );
-
-        expect(
-          updatedUser.name
-        ).toBe(
-          "Updated User"
-        );
-      }
-    );
-
-    // ======================================
-    // TEST 2: INVALID PROFILE NAME
-    // ======================================
-
-    it(
-      "rejects a profile name shorter than 2 characters",
-      async () => {
-        const response =
-          await request(app)
-            .put(
-              "/api/auth/profile"
-            )
-            .set(
-              "Authorization",
-              `Bearer ${token}`
-            )
-            .send({
-              name: "A",
-            });
-
-        expect(
-          response.status
-        ).toBe(400);
-
-        expect(
-          response.body.success
-        ).toBe(false);
-
-        expect(
-          response.body.message
-        ).toBe(
-          "Name must contain at least 2 characters."
-        );
-      }
-    );
-
-    // ======================================
-    // TEST 3: CHANGE PASSWORD
-    // ======================================
-
-    it(
-      "changes the user's password successfully",
-      async () => {
-        const response =
-          await request(app)
-            .put(
-              "/api/auth/change-password"
-            )
-            .set(
-              "Authorization",
-              `Bearer ${token}`
-            )
-            .send({
-              currentPassword:
-                CURRENT_PASSWORD,
-
-              newPassword:
-                NEW_PASSWORD,
-            });
-
-        expect(
-          response.status
-        ).toBe(200);
-
-        expect(
-          response.body.success
-        ).toBe(true);
-
-        expect(
-          response.body.message
-        ).toBe(
-          "Password changed successfully."
-        );
-
-        const updatedUser =
-          await User.findById(
-            testUser._id
-          ).select(
-            "+passwordHash"
-          );
-
-        const oldPasswordWorks =
-          await bcrypt.compare(
-            CURRENT_PASSWORD,
-            updatedUser.passwordHash
-          );
-
-        const newPasswordWorks =
-          await bcrypt.compare(
-            NEW_PASSWORD,
-            updatedUser.passwordHash
-          );
-
-        expect(
-          oldPasswordWorks
-        ).toBe(false);
-
-        expect(
-          newPasswordWorks
-        ).toBe(true);
-      },
-      30000
-    );
-
-    // ======================================
-    // TEST 4: WRONG CURRENT PASSWORD
-    // ======================================
-
-    it(
-      "rejects password change when the current password is incorrect",
-      async () => {
-        const response =
-          await request(app)
-            .put(
-              "/api/auth/change-password"
-            )
-            .set(
-              "Authorization",
-              `Bearer ${token}`
-            )
-            .send({
-              currentPassword:
-                "wrongpassword",
-
-              newPassword:
-                NEW_PASSWORD,
-            });
-
-        expect(
-          response.status
-        ).toBe(401);
-
-        expect(
-          response.body.success
-        ).toBe(false);
-
-        expect(
-          response.body.message
-        ).toBe(
-          "Current password is incorrect."
-        );
-      }
-    );
-
-    // ======================================
-    // TEST 5: SAME PASSWORD
-    // ======================================
-
-    it(
-      "rejects using the current password as the new password",
-      async () => {
-        const response =
-          await request(app)
-            .put(
-              "/api/auth/change-password"
-            )
-            .set(
-              "Authorization",
-              `Bearer ${token}`
-            )
-            .send({
-              currentPassword:
-                CURRENT_PASSWORD,
-
-              newPassword:
-                CURRENT_PASSWORD,
-            });
-
-        expect(
-          response.status
-        ).toBe(400);
-
-        expect(
-          response.body.message
-        ).toBe(
-          "New password must be different from your current password."
-        );
-      }
-    );
-
-    // ======================================
-    // TEST 6: DELETE ACCOUNT + USER DATA
-    // ======================================
-
-    it(
-      "deletes the user and all associated SkillPath data",
-      async () => {
-        await Assessment.create({
-          user:
-            testUser._id,
-
-          education:
-            "Computer Science",
-
-          technicalSkills: [
-            "Python",
-          ],
-
-          experience:
-            "Internship experience",
-
-          problemSolving:
-            "Intermediate",
-
-          careerInterest:
-            "Data & AI",
-
-          goal:
-            "Get my first job",
-
-          recommendedCareer:
-            "Data / AI Engineer",
-
-          readinessScore: 78,
-        });
-
-        await RoadmapProgress.create({
-          user:
-            testUser._id,
-
-          completedItems: [
-            "Data / AI Engineer-0-0",
-          ],
-        });
-
-        const response =
-          await request(app)
-            .delete(
-              "/api/auth/account"
-            )
-            .set(
-              "Authorization",
-              `Bearer ${token}`
-            )
-            .send({
-              currentPassword:
-                CURRENT_PASSWORD,
-            });
-
-        expect(
-          response.status
-        ).toBe(200);
-
-        expect(
-          response.body.success
-        ).toBe(true);
-
-        expect(
-          response.body.message
-        ).toBe(
-          "Your SkillPath account and associated data were deleted successfully."
-        );
-
-        const deletedUser =
-          await User.findById(
-            testUser._id
-          );
-
-        const assessments =
-          await Assessment.find({
-            user:
-              testUser._id,
-          });
-
-        const roadmapProgress =
-          await RoadmapProgress.findOne({
-            user:
-              testUser._id,
-          });
-
-        expect(
-          deletedUser
-        ).toBeNull();
-
-        expect(
-          assessments
-        ).toHaveLength(0);
-
-        expect(
-          roadmapProgress
-        ).toBeNull();
-      }
-    );
-
-    // ======================================
-    // TEST 7: WRONG DELETE PASSWORD
-    // ======================================
-
-    it(
-      "does not delete the account when the password is incorrect",
-      async () => {
-        const response =
-          await request(app)
-            .delete(
-              "/api/auth/account"
-            )
-            .set(
-              "Authorization",
-              `Bearer ${token}`
-            )
-            .send({
-              currentPassword:
-                "wrongpassword",
-            });
-
-        expect(
-          response.status
-        ).toBe(401);
-
-        expect(
-          response.body.message
-        ).toBe(
-          "Current password is incorrect."
-        );
-
-        const existingUser =
-          await User.findById(
-            testUser._id
-          );
-
-        expect(
-          existingUser
-        ).not.toBeNull();
-      }
-    );
-  }
-);
+import { beforeEach, describe, expect, it } from 'vitest';
+import bcrypt from 'bcryptjs';
+import { setupSuite, User, Assessment, RoadmapProgress, AuthSession, PASSWORD, legacyAssessment, sampleReport } from './sessionTestHelpers.mjs';
+const { api, createUser, login } = setupSuite();
+const NEW_PASSWORD = 'new-test-password-456';
+let user, session;
+beforeEach(async () => { user = await createUser(); session = await login(); });
+const profile = name => api('put', '/api/auth/profile', session).send({ name });
+const change = (currentPassword, newPassword) => api('put', '/api/auth/change-password', session).send({ currentPassword, newPassword });
+const remove = currentPassword => api('delete', '/api/auth/account', session).send({ currentPassword });
+const me = s => api('get', '/api/auth/me', s);
+
+describe('Account Management API', () => {
+  it('updates the authenticated user’s name', async () => {
+    const r = await profile('Updated User');
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ success: true, message: 'Profile updated successfully.', user: { name: 'Updated User', email: 'test@example.com' } });
+    expect((await User.findById(user._id)).name).toBe('Updated User');
+  });
+  it('rejects a profile name shorter than 2 characters', async () => {
+    const r = await profile('A');
+    expect(r.status).toBe(400);
+    expect(r.body).toMatchObject({ success: false, message: 'Name must contain at least 2 characters.' });
+    expect((await User.findById(user._id)).name).toBe('Test User');
+  });
+  it('changes the password successfully and invalidates all previous sessions', async () => {
+    const second = await login();
+    const r = await change(PASSWORD, NEW_PASSWORD);
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ success: true, message: 'Password changed successfully. Please log in again.' });
+    const updated = await User.findById(user._id).select('+passwordHash');
+    expect(await bcrypt.compare(PASSWORD, updated.passwordHash)).toBe(false);
+    expect(await bcrypt.compare(NEW_PASSWORD, updated.passwordHash)).toBe(true);
+    expect((await me(session)).status).toBe(401);
+    expect((await me(second)).status).toBe(401);
+    expect((await api('post', '/api/auth/login').send({ email: 'test@example.com', password: PASSWORD })).status).toBe(401);
+    expect((await me(await login('test@example.com', NEW_PASSWORD))).status).toBe(200);
+  }, 30000);
+  it('rejects password change when the current password is incorrect', async () => {
+    const r = await change('wrongpassword', NEW_PASSWORD);
+    expect(r.status).toBe(401);
+    expect(r.body).toMatchObject({ success: false, message: 'Current password is incorrect.' });
+    expect((await me(session)).status).toBe(200);
+  });
+  it('rejects using the current password as the new password', async () => {
+    const r = await change(PASSWORD, PASSWORD);
+    expect(r.status).toBe(400);
+    expect(r.body.message).toBe('New password must be different from your current password.');
+  });
+  it('deletes the user and all associated data without affecting another account', async () => {
+    const other = await createUser('other@example.com', 'Other User');
+    const otherSession = await login('other@example.com');
+    const second = await login();
+    await Assessment.create({ ...legacyAssessment, user: user._id });
+    const report = sampleReport();
+    const saved = await api('post', '/api/assessments/reports', session).send({ accountId: session.user.id, report });
+    expect(saved.status).toBe(200);
+    const progress = await api('put', '/api/assessments/reports/' + encodeURIComponent(report.completedAt) + '/progress', session).send({ accountId: session.user.id, action: 'complete', step: 1 });
+    expect(progress.status).toBe(200);
+    await RoadmapProgress.create({ user: user._id, completedItems: ['sample-0-0'] });
+    await Assessment.create({ ...legacyAssessment, user: other._id });
+    await RoadmapProgress.create({ user: other._id, completedItems: ['other-task'] });
+    expect(await Assessment.countDocuments({ user: user._id })).toBe(2);
+    expect(await AuthSession.countDocuments({ user: user._id })).toBe(2);
+    const r = await remove(PASSWORD);
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ success: true, message: 'Your SkillPath account and associated data were deleted successfully.' });
+    expect(await User.findById(user._id)).toBeNull();
+    expect(await Assessment.countDocuments({ user: user._id })).toBe(0);
+    expect(await RoadmapProgress.findOne({ user: user._id })).toBeNull();
+    expect(await AuthSession.countDocuments({ user: user._id })).toBe(0);
+    expect((await me(session)).status).toBe(401);
+    expect((await me(second)).status).toBe(401);
+    expect((await me(otherSession)).status).toBe(200);
+    expect(await Assessment.countDocuments({ user: other._id })).toBe(1);
+    expect((await RoadmapProgress.findOne({ user: other._id })).completedItems).toEqual(['other-task']);
+  }, 30000);
+  it('does not delete the account when the password is incorrect', async () => {
+    const r = await remove('wrongpassword');
+    expect(r.status).toBe(401);
+    expect(r.body.message).toBe('Current password is incorrect.');
+    expect(await User.findById(user._id)).not.toBeNull();
+    expect((await me(session)).status).toBe(200);
+  });
+});

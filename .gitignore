@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+# Environment variables and secrets
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+# Production build and test output
+dist/
+build/
+coverage/
+.vite/
+# Backup files and folders
+backup/
+backup-*/
+*-backup.*
+*.bak
+*.backup
+*.zip
+# Logs and temporary files
+*.log
+*.tmp
+npm-debug.log*
+# Local deployment preview
+preview-web.cjs
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# Allow safe environment templates
+!.env.example
