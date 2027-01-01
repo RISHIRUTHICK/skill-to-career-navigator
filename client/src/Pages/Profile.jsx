@@ -20,26 +20,18 @@ import {
   X,
 } from "lucide-react";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import "../App.css";
 
 import {
   clearAuthSession,
-  getAuthToken,
+  getSessionMarker,
   getSavedUser,
   logoutUser,
 } from "../utils/auth";
 
-import {
-  analyzeCareer,
-} from "../utils/careerAnalysis";
-
-const API_BASE_URL =
-  import.meta.env.VITE_API_URL ||
-  "http://localhost:5000";
-
-const TOTAL_ROADMAP_SKILLS = 16;
+const API_BASE_URL = (import.meta.env.VITE_API_URL || "http://localhost:5000").replace(/\/+$/, "");
 
 function Profile() {
   const [user, setUser] =
@@ -156,104 +148,53 @@ function Profile() {
     setDeleteError,
   ] = useState("");
 
-  let assessment = null;
-  let roadmapProgress = [];
-
-  // ======================================
-  // LOAD CAREER DATA
-  // ======================================
-
-  try {
-    const savedAssessment =
-      localStorage.getItem(
-        "skillPathAssessment"
-      );
-
-    if (savedAssessment) {
-      assessment =
-        JSON.parse(
-          savedAssessment
-        );
-    }
-
-    const savedRoadmap =
-      localStorage.getItem(
-        "skillPathRoadmapProgress"
-      );
-
-    if (savedRoadmap) {
-      const parsedRoadmap =
-        JSON.parse(
-          savedRoadmap
-        );
-
-      if (
-        Array.isArray(
-          parsedRoadmap
-        )
-      ) {
-        roadmapProgress =
-          parsedRoadmap;
+  // Read only server-confirmed reports belonging to the current account.
+  const accountId = user?.id;
+  const [careerData, setCareerData] = useState({ status: "loading", assessment: null, completedSteps: [] });
+  useEffect(() => {
+    const marker = getSessionMarker();
+    const controller = new AbortController();
+    let active = true;
+    const timeout = window.setTimeout(() => controller.abort(), 15000);
+    const sameSession = () => getSessionMarker() === marker && String(getSavedUser()?.id) === String(accountId);
+    async function loadCareerData() {
+      try {
+        if (!marker || !accountId || !sameSession()) throw new Error("Session unavailable.");
+        const response = await fetch(`${API_BASE_URL}/api/assessments/reports/history?accountId=${encodeURIComponent(String(accountId))}`, {
+          credentials: "include",
+          headers: { "X-SkillPath-Request": "1", "X-SkillPath-Session": marker }, cache: "no-store", signal: controller.signal,
+        });
+        if (!active || !sameSession()) return;
+        if (response.status === 401) {
+          clearAuthSession();
+          window.location.replace("/login");
+          return;
+        }
+        if (!response.ok) throw new Error("Career data unavailable.");
+        const data = await response.json();
+        if (!active || !sameSession()) return;
+        if (data?.success !== true || !Array.isArray(data.reports)) throw new Error("Invalid career data.");
+        const latest = data.reports[0];
+        if (latest && (!latest.report || !Array.isArray(latest.report.roadmap) || !Array.isArray(latest.completedSteps))) throw new Error("Invalid saved report.");
+        setCareerData({ status: "ready", assessment: latest?.report ?? null, completedSteps: latest?.completedSteps ?? [] });
+      } catch {
+        if (active && sameSession()) setCareerData({ status: "error", assessment: null, completedSteps: [] });
+      } finally {
+        window.clearTimeout(timeout);
       }
     }
-  } catch (error) {
-    console.error(
-      "Unable to load profile data:",
-      error
-    );
-  }
+    void loadCareerData();
+    return () => { active = false; controller.abort(); window.clearTimeout(timeout); };
+  }, [accountId]);
 
-  // ======================================
-  // CAREER ANALYSIS
-  // ======================================
-
-  const analysis =
-    assessment
-      ? analyzeCareer(
-          assessment
-        )
-      : null;
-
-  const recommendedCareer =
-    analysis?.recommendedCareer ||
-    "Assessment not completed";
-
-  const readinessScore =
-    analysis?.readinessScore || 0;
-
-  // ======================================
-  // ROADMAP PROGRESS
-  // ======================================
-
-  const careerPrefix =
-    analysis?.recommendedCareer
-      ? `${analysis.recommendedCareer}-`
-      : "";
-
-  const completedRoadmapItems =
-    careerPrefix
-      ? roadmapProgress.filter(
-          (item) =>
-            typeof item ===
-              "string" &&
-            item.startsWith(
-              careerPrefix
-            )
-        ).length
-      : 0;
-
-  const roadmapPercentage =
-    TOTAL_ROADMAP_SKILLS === 0
-      ? 0
-      : Math.min(
-          100,
-          Math.round(
-            (
-              completedRoadmapItems /
-              TOTAL_ROADMAP_SKILLS
-            ) * 100
-          )
-        );
+  const { assessment, completedSteps, status: careerStatus } = careerData;
+  const recommendedCareer = assessment?.recommendedCareer || (careerStatus === "loading" ? "Loading…" : careerStatus === "error" ? "Unavailable" : "Assessment not completed");
+  const skillMatch = Number.isFinite(assessment?.skillMatch) ? Math.max(0, Math.min(100, assessment.skillMatch)) : null;
+  const roadmap = Array.isArray(assessment?.roadmap) ? assessment.roadmap : [];
+  const totalRoadmapSkills = roadmap.length;
+  const allowedSteps = new Set(roadmap.map(task => task.step));
+  const completedRoadmapItems = new Set(completedSteps.filter(step => allowedSteps.has(step))).size;
+  const roadmapPercentage = totalRoadmapSkills ? Math.round(completedRoadmapItems / totalRoadmapSkills * 100) : null;
 
   // ======================================
   // PROFILE EDIT
@@ -330,10 +271,14 @@ function Profile() {
         return;
       }
 
-      const token =
-        getAuthToken();
+      const marker =
+        getSessionMarker();
 
-      if (!token) {
+      if (String(getSavedUser()?.id) !== String(user?.id)) {
+        window.location.replace("/login");
+        return;
+      }
+      if (!marker) {
         clearAuthSession();
 
         window.location.replace(
@@ -352,12 +297,12 @@ function Profile() {
             {
               method: "PUT",
 
-              headers: {
+              credentials: "include",
+              headers: { "X-SkillPath-Request": "1",
                 "Content-Type":
                   "application/json",
 
-                Authorization:
-                  `Bearer ${token}`,
+                "X-SkillPath-Session": marker,
               },
 
               body:
@@ -369,6 +314,7 @@ function Profile() {
 
         const data =
           await response.json();
+        if (getSessionMarker() !== marker || String(getSavedUser()?.id) !== String(user?.id)) return;
 
         if (
           response.status === 401
@@ -389,7 +335,7 @@ function Profile() {
           );
         }
 
-        if (!data?.user) {
+        if (!data?.user || String(data.user.id) !== String(user?.id)) {
           throw new Error(
             "Updated user data is missing."
           );
@@ -540,10 +486,14 @@ function Profile() {
         return;
       }
 
-      const token =
-        getAuthToken();
+      const marker =
+        getSessionMarker();
 
-      if (!token) {
+      if (String(getSavedUser()?.id) !== String(user?.id)) {
+        window.location.replace("/login");
+        return;
+      }
+      if (!marker) {
         clearAuthSession();
 
         window.location.replace(
@@ -562,12 +512,12 @@ function Profile() {
             {
               method: "PUT",
 
-              headers: {
+              credentials: "include",
+              headers: { "X-SkillPath-Request": "1",
                 "Content-Type":
                   "application/json",
 
-                Authorization:
-                  `Bearer ${token}`,
+                "X-SkillPath-Session": marker,
               },
 
               body:
@@ -580,6 +530,7 @@ function Profile() {
 
         const data =
           await response.json();
+        if (getSessionMarker() !== marker || String(getSavedUser()?.id) !== String(user?.id)) return;
 
         if (
           response.status === 401 &&
@@ -622,10 +573,11 @@ function Profile() {
 
         setIsPasswordEditing(false);
 
-        setPasswordSuccess(
-          data?.message ||
-            "Password changed successfully."
-        );
+        // The server revoked all earlier sessions, including this one.
+        if (getSessionMarker() === marker) {
+          clearAuthSession();
+          window.location.replace("/login");
+        }
       } catch (error) {
         console.error(
           "Password change failed:",
@@ -728,10 +680,14 @@ function Profile() {
         return;
       }
 
-      const token =
-        getAuthToken();
+      const marker =
+        getSessionMarker();
 
-      if (!token) {
+      if (String(getSavedUser()?.id) !== String(user?.id)) {
+        window.location.replace("/login");
+        return;
+      }
+      if (!marker) {
         clearAuthSession();
 
         window.location.replace(
@@ -750,12 +706,12 @@ function Profile() {
             {
               method: "DELETE",
 
-              headers: {
+              credentials: "include",
+              headers: { "X-SkillPath-Request": "1",
                 "Content-Type":
                   "application/json",
 
-                Authorization:
-                  `Bearer ${token}`,
+                "X-SkillPath-Session": marker,
               },
 
               body:
@@ -776,6 +732,8 @@ function Profile() {
             "The server returned an invalid response."
           );
         }
+
+        if (getSessionMarker() !== marker || String(getSavedUser()?.id) !== String(user?.id)) return;
 
         // ======================================
         // WRONG PASSWORD
@@ -821,33 +779,12 @@ function Profile() {
           );
         }
 
-        // ======================================
-        // CLEAR CAREER DATA
-        // ======================================
-
-        localStorage.removeItem(
-          "skillPathAssessment"
-        );
-
-        localStorage.removeItem(
-          "skillPathAssessmentId"
-        );
-
-        localStorage.removeItem(
-          "skillPathRoadmapProgress"
-        );
-
-        localStorage.removeItem(
-          "skillPathSyncPending"
-        );
-
-        localStorage.removeItem(
-          "skillPathRoadmapSyncPending"
-        );
-
-        localStorage.removeItem(
-          "skillPathLocalUserId"
-        );
+        // Remove only this deleted account's account-specific report/queue.
+        const deletedId = String(user.id);
+        localStorage.removeItem(`skillPathAssessment:${deletedId}`);
+        for (const key of Object.keys(localStorage)) {
+          if (key.startsWith(`skillPathSyncPending:${deletedId}:`)) localStorage.removeItem(key);
+        }
 
         // ======================================
         // CLEAR AUTH SESSION
@@ -1747,11 +1684,11 @@ function Profile() {
               <div>
 
                 <span>
-                  CAREER READINESS
+                  WEIGHTED SKILL MATCH
                 </span>
 
                 <h2>
-                  {readinessScore}%
+                  {skillMatch === null ? "—" : `${skillMatch}%`}
                 </h2>
 
               </div>
@@ -1768,16 +1705,14 @@ function Profile() {
                 className="dashboard-progress-fill"
                 style={{
                   width:
-                    `${readinessScore}%`,
+                    `${skillMatch ?? 0}%`,
                 }}
               />
 
             </div>
 
             <p>
-              Your current readiness
-              for your recommended
-              career.
+              Selected starter-skill match, not a prediction of hiring success.
             </p>
 
           </div>
@@ -1803,9 +1738,7 @@ function Profile() {
               </span>
 
               <strong>
-                {assessment
-                  ? "Completed"
-                  : "Not completed"}
+                {careerStatus === "loading" ? "Loading…" : careerStatus === "error" ? "Unavailable" : assessment ? "Completed" : "Not completed"}
               </strong>
 
             </div>
@@ -1825,7 +1758,7 @@ function Profile() {
               </span>
 
               <strong>
-                {roadmapPercentage}%
+                {roadmapPercentage === null ? "—" : `${roadmapPercentage}%`}
               </strong>
 
             </div>
@@ -1845,9 +1778,7 @@ function Profile() {
               </span>
 
               <strong>
-                {completedRoadmapItems}
-                {" / "}
-                {TOTAL_ROADMAP_SKILLS}
+                {careerStatus === "ready" && assessment ? `${completedRoadmapItems} / ${totalRoadmapSkills}` : "—"}
               </strong>
 
             </div>
@@ -1863,12 +1794,11 @@ function Profile() {
             <div>
 
               <span>
-                CAREER GOAL
+                CAREER INTEREST
               </span>
 
               <strong>
-                {assessment?.goal ||
-                  "Not selected"}
+                {assessment?.careerInterest || "Not available"}
               </strong>
 
             </div>

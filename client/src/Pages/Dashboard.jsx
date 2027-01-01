@@ -1,95 +1,99 @@
+
 import {
   ArrowLeft,
-  ArrowRight,
-  CheckCircle2,
-  Code2,
+  BookOpen,
+  Compass,
+  MessageCircle,
+  Briefcase,
   LayoutDashboard,
+  History,
   LogOut,
-  Map,
   RefreshCw,
-  Target,
-  TrendingUp,
   UserRound,
+  ShieldCheck,
 } from "lucide-react";
 
-import {
-  useEffect,
-  useState,
-} from "react";
+import { useEffect, useState } from "react";
+
+import CareerDashboardPanel from "../components/CareerDashboardPanel.jsx";
+import CareerGuidance from "../components/CareerGuidance.jsx";
+import CareerChatbot from "../components/CareerChatbot.jsx";
+import CareerExplorer from "../components/CareerExplorer.jsx";
+
+import { logoutUser, verifyAuthSession } from "../utils/auth";
+import { fetchLatestCareerReport } from "../utils/syncAssessment";
 
 import "../App.css";
+import "./DashboardWorkspace.css";
 
-import {
-  getSavedUser,
-  logoutUser,
-  verifyAuthSession,
-} from "../utils/auth";
-
-import {
-  analyzeCareer,
-} from "../utils/careerAnalysis";
-
-const TOTAL_ROADMAP_SKILLS = 16;
+const views = [
+  { id: "overview", label: "Overview", icon: LayoutDashboard },
+  { id: "roadmap", label: "Learning roadmap", icon: BookOpen },
+  { id: "assistant", label: "Career assistant", icon: MessageCircle },
+  { id: "explore", label: "Explore careers", icon: Briefcase },
+];
 
 function Dashboard() {
-  const [
-    authChecking,
-    setAuthChecking,
-  ] = useState(true);
-
-  const [
-    currentUser,
-    setCurrentUser,
-  ] = useState(
-    getSavedUser()
-  );
-
-  // ======================================
-  // VERIFY LOGIN SESSION
-  // ======================================
+  const [currentUser, setCurrentUser] = useState(null);
+  const [report, setReport] = useState(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [activeView, setActiveView] = useState("overview");
+  const [reportError, setReportError] = useState("");
+  const [storageNotice, setStorageNotice] = useState("");
 
   useEffect(() => {
     let isActive = true;
 
-    const checkAuthentication =
-      async () => {
+    async function checkAuthentication() {
+      try {
+        const result = await verifyAuthSession();
+
+        if (!isActive) return;
+
+        if (!result?.success || !result?.user?.id) {
+          window.location.replace("/login");
+          return;
+        }
+
+        setCurrentUser(result.user);
+
         try {
-          const result =
-            await verifyAuthSession();
-
-          if (!isActive) {
-            return;
-          }
-
-          if (
-            !result?.success ||
-            !result?.user
-          ) {
-            window.location.replace(
-              "/login"
-            );
-
-            return;
-          }
-
-          setCurrentUser(
-            result.user
-          );
-
-          setAuthChecking(false);
-        } catch (error) {
-          console.error(
-            "Dashboard authentication check failed:",
-            error
+          const saved = await fetchLatestCareerReport(
+            result.user.id
           );
 
           if (isActive) {
-            window.location.replace(
-              "/login"
+            setReport(saved.report);
+
+            setStorageNotice(
+              saved.pending || saved.unconfirmedCache
+                ? "Some browser-stored assessment data has not been confirmed against MongoDB. It has been retained. This dashboard shows only server-saved reports. Do not clear browser storage until recovery is complete."
+                : ""
             );
           }
+        } catch (error) {
+          if (isActive) {
+            setReportError(
+              error?.message ||
+                "Unable to load your saved career report."
+            );
+          }
+        } finally {
+          if (isActive) {
+            setAuthChecking(false);
+          }
         }
-      };
+      } catch (error) {
+        console.error(
+          "Dashboard authentication check failed:",
+          error
+        );
+
+        if (isActive) {
+          window.location.replace("/login");
+        }
+      }
+    }
 
     checkAuthentication();
 
@@ -98,832 +102,329 @@ function Dashboard() {
     };
   }, []);
 
-  // ======================================
-  // AUTH LOADING SCREEN
-  // ======================================
+  /* ======================================
+     AUTHENTICATION LOADING
+  ====================================== */
 
-  if (authChecking) {
+  if (authChecking || !currentUser) {
     return (
       <div className="dashboard-page">
         <div className="dashboard-container">
+          <div className="dashboard-empty" role="status">
+            <LayoutDashboard size={48} />
 
-          <div className="dashboard-empty">
+            <h1>Loading your dashboard...</h1>
 
-            <LayoutDashboard
-              size={48}
-            />
-
-            <h1>
-              Loading your dashboard...
-            </h1>
-
-            <p>
-              Verifying your SkillPath
-              account.
-            </p>
-
+            <p>Verifying your SkillPath account.</p>
           </div>
-
         </div>
       </div>
     );
   }
 
-  // ======================================
-  // LOAD ASSESSMENT + ROADMAP DATA
-  // ======================================
+  /* ======================================
+     REPORT ERROR
+  ====================================== */
 
-  let answers = null;
-  let roadmapProgress = [];
-
-  try {
-    const savedAssessment =
-      localStorage.getItem(
-        "skillPathAssessment"
-      );
-
-    if (savedAssessment) {
-      answers =
-        JSON.parse(
-          savedAssessment
-        );
-    }
-
-    const savedRoadmapProgress =
-      localStorage.getItem(
-        "skillPathRoadmapProgress"
-      );
-
-    if (
-      savedRoadmapProgress
-    ) {
-      const parsedProgress =
-        JSON.parse(
-          savedRoadmapProgress
-        );
-
-      if (
-        Array.isArray(
-          parsedProgress
-        )
-      ) {
-        roadmapProgress =
-          parsedProgress;
-      }
-    }
-  } catch (error) {
-    console.error(
-      "Unable to load dashboard data:",
-      error
-    );
-  }
-
-  // ======================================
-  // ACTIONS
-  // ======================================
-
-  const handleProfile = () => {
-    window.location.href =
-      "/profile";
-  };
-
-  const handleRetake = () => {
-    window.location.href =
-      "/assessment";
-  };
-
-  const handleLogout = () => {
-    logoutUser();
-  };
-
-  // ======================================
-  // NO ASSESSMENT
-  // ======================================
-
-  if (!answers) {
+  if (reportError) {
     return (
       <div className="dashboard-page">
-
         <div className="dashboard-container">
+          <div className="dashboard-empty" role="alert">
+            <h1>Career report unavailable</h1>
 
-          <div className="dashboard-topbar">
-
-            <button
-              type="button"
-              className="back-button"
-              onClick={() => {
-                window.location.href =
-                  "/";
-              }}
-            >
-              <ArrowLeft
-                size={17}
-              />
-
-              Home
-            </button>
-
-            <div className="dashboard-topbar-actions">
-
-              <div className="dashboard-user-badge">
-
-                <UserRound
-                  size={17}
-                />
-
-                <span>
-                  {currentUser?.name ||
-                    "SkillPath User"}
-                </span>
-
-              </div>
-
-              <button
-                type="button"
-                className="dashboard-retake-button"
-                onClick={
-                  handleProfile
-                }
-              >
-                <UserRound
-                  size={16}
-                />
-
-                Profile
-              </button>
-
-              <button
-                type="button"
-                className="dashboard-logout-button"
-                onClick={
-                  handleLogout
-                }
-              >
-                <LogOut
-                  size={16}
-                />
-
-                Log Out
-              </button>
-
-            </div>
-
-          </div>
-
-          <div className="dashboard-empty">
-
-            <LayoutDashboard
-              size={48}
-            />
-
-            <h1>
-              Your dashboard is waiting.
-            </h1>
-
-            <p>
-              Complete your SkillPath
-              assessment first to unlock
-              your personalized career
-              dashboard.
-            </p>
-
-            <button
-              type="button"
-              className="primary-button"
-              onClick={() => {
-                window.location.href =
-                  "/assessment";
-              }}
-            >
-              Start Assessment
-
-              <ArrowRight
-                size={18}
-              />
-            </button>
-
-          </div>
-
-        </div>
-
-      </div>
-    );
-  }
-
-  // ======================================
-  // CAREER ANALYSIS
-  // ======================================
-
-  const analysis =
-    analyzeCareer(
-      answers
-    );
-
-  if (!analysis) {
-    return (
-      <div className="dashboard-page">
-
-        <div className="dashboard-container">
-
-          <div className="dashboard-topbar">
-
-            <button
-              type="button"
-              className="back-button"
-              onClick={() => {
-                window.location.href =
-                  "/";
-              }}
-            >
-              <ArrowLeft
-                size={17}
-              />
-
-              Home
-            </button>
-
-            <div className="dashboard-topbar-actions">
-
-              <button
-                type="button"
-                className="dashboard-retake-button"
-                onClick={
-                  handleProfile
-                }
-              >
-                <UserRound
-                  size={16}
-                />
-
-                Profile
-              </button>
-
-              <button
-                type="button"
-                className="dashboard-logout-button"
-                onClick={
-                  handleLogout
-                }
-              >
-                <LogOut
-                  size={16}
-                />
-
-                Log Out
-              </button>
-
-            </div>
-
-          </div>
-
-          <div className="dashboard-empty">
-
-            <Target
-              size={48}
-            />
-
-            <h1>
-              We couldn't build your
-              dashboard.
-            </h1>
-
-            <p>
-              Please retake the
-              assessment so we can
-              create your career
-              profile again.
-            </p>
-
-            <button
-              type="button"
-              className="primary-button"
-              onClick={
-                handleRetake
-              }
-            >
-              Retake Assessment
-            </button>
-
-          </div>
-
-        </div>
-
-      </div>
-    );
-  }
-
-  const {
-    recommendedCareer,
-    readinessScore,
-    skills,
-    skillGaps,
-  } = analysis;
-
-  // ======================================
-  // ROADMAP PROGRESS
-  // ======================================
-
-  const careerProgressPrefix =
-    `${recommendedCareer}-`;
-
-  const completedRoadmapSkills =
-    roadmapProgress.filter(
-      (id) =>
-        typeof id ===
-          "string" &&
-        id.startsWith(
-          careerProgressPrefix
-        )
-    ).length;
-
-  const roadmapPercentage =
-    TOTAL_ROADMAP_SKILLS === 0
-      ? 0
-      : Math.min(
-          100,
-          Math.round(
-            (
-              completedRoadmapSkills /
-              TOTAL_ROADMAP_SKILLS
-            ) * 100
-          )
-        );
-
-  const nextRecommendedSkill =
-    skillGaps[0] ||
-    "Continue building projects";
-
-  return (
-    <div className="dashboard-page">
-
-      <div className="dashboard-container">
-
-        {/* ======================================
-            TOP BAR
-        ====================================== */}
-
-        <div className="dashboard-topbar">
-
-          <button
-            type="button"
-            className="back-button"
-            onClick={() => {
-              window.location.href =
-                "/";
-            }}
-          >
-            <ArrowLeft
-              size={17}
-            />
-
-            Home
-          </button>
-
-          <div className="dashboard-topbar-actions">
-
-            {/* USER */}
-
-            <div className="dashboard-user-badge">
-
-              <UserRound
-                size={17}
-              />
-
-              <span>
-                {currentUser?.name ||
-                  "SkillPath User"}
-              </span>
-
-            </div>
-
-            {/* PROFILE */}
+            <p>{reportError}</p>
 
             <button
               type="button"
               className="dashboard-retake-button"
-              onClick={
-                handleProfile
-              }
+              onClick={() => window.location.reload()}
             >
-              <UserRound
-                size={16}
-              />
+              Retry
+            </button>
 
+            <a
+              className="dashboard-retake-button"
+              href="/history"
+            >
+              Assessment history
+            </a>
+
+            <a
+              className="dashboard-retake-button"
+              href="/profile"
+            >
               Profile
-            </button>
+            </a>
 
-            {/* RETAKE */}
-
-            <button
-              type="button"
+            <a
               className="dashboard-retake-button"
-              onClick={
-                handleRetake
-              }
+              href="/privacy"
             >
-              <RefreshCw
-                size={16}
-              />
-
-              Retake Assessment
-            </button>
-
-            {/* LOGOUT */}
+              <ShieldCheck size={17} aria-hidden="true" />
+              Privacy &amp; Data
+            </a>
 
             <button
               type="button"
               className="dashboard-logout-button"
-              onClick={
-                handleLogout
-              }
+              onClick={() => logoutUser()}
             >
-              <LogOut
-                size={16}
-              />
-
-              Log Out
+              Log out
             </button>
-
           </div>
-
         </div>
+      </div>
+    );
+  }
 
-        {/* ======================================
-            HEADER
-        ====================================== */}
+  /* ======================================
+     DASHBOARD WORKSPACE
+  ====================================== */
 
-        <div className="dashboard-header">
+  return (
+    <div className="dashboard-page sp-workspace">
+      <a
+        className="sp-skip-link"
+        href="#sp-workspace-main"
+      >
+        Skip to content
+      </a>
 
-          <div className="dashboard-header-icon">
+      <div className="sp-workspace-shell">
 
-            <LayoutDashboard
-              size={25}
-            />
+        {/* SIDEBAR */}
 
-          </div>
-
-          <span className="dashboard-label">
-            YOUR CAREER DASHBOARD
-          </span>
-
-          <h1>
-            Welcome back
-            {currentUser?.name
-              ? `, ${currentUser.name}`
-              : ""}
-            .
-            <br />
-
-            Keep moving toward your
-            <strong>
-              {" "}
-              career goal.
-            </strong>
-          </h1>
-
-          <p>
-            Track your career
-            readiness, roadmap
-            progress, skills, and
-            next recommended action
-            in one place.
-          </p>
-
-        </div>
-
-        {/* ======================================
-            MAIN CAREER CARD
-        ====================================== */}
-
-        <div className="dashboard-career-card">
-
-          <div>
-
-            <span className="dashboard-small-label">
-              RECOMMENDED CAREER
+        <aside
+          className="sp-workspace-sidebar"
+          aria-label="Dashboard navigation"
+        >
+          <a className="sp-brand" href="/">
+            <span className="sp-brand-icon">
+              <Compass size={24} aria-hidden="true" />
             </span>
-
-            <h2>
-              {recommendedCareer}
-            </h2>
-
-            <p>
-              Based on your assessment
-              profile and current
-              technical foundation.
-            </p>
-
-          </div>
-
-          <div className="dashboard-career-icon">
-
-            <Target
-              size={28}
-            />
-
-          </div>
-
-        </div>
-
-        {/* ======================================
-            MAIN STATS
-        ====================================== */}
-
-        <div className="dashboard-stats">
-
-          <div className="dashboard-stat-card">
-
-            <div className="dashboard-stat-heading">
-
-              <div>
-
-                <span>
-                  CAREER READINESS
-                </span>
-
-                <h2>
-                  {readinessScore}%
-                </h2>
-
-              </div>
-
-              <TrendingUp
-                size={24}
-              />
-
-            </div>
-
-            <div className="dashboard-progress">
-
-              <div
-                className="dashboard-progress-fill"
-                style={{
-                  width:
-                    `${readinessScore}%`,
-                }}
-              />
-
-            </div>
-
-            <p>
-              How closely your current
-              profile matches your
-              recommended career.
-            </p>
-
-          </div>
-
-          <div className="dashboard-stat-card">
-
-            <div className="dashboard-stat-heading">
-
-              <div>
-
-                <span>
-                  ROADMAP PROGRESS
-                </span>
-
-                <h2>
-                  {roadmapPercentage}%
-                </h2>
-
-              </div>
-
-              <Map
-                size={24}
-              />
-
-            </div>
-
-            <div className="dashboard-progress">
-
-              <div
-                className="dashboard-progress-fill"
-                style={{
-                  width:
-                    `${roadmapPercentage}%`,
-                }}
-              />
-
-            </div>
-
-            <p>
-              {completedRoadmapSkills}{" "}
-              of{" "}
-              {TOTAL_ROADMAP_SKILLS}{" "}
-              roadmap skills completed.
-            </p>
-
-          </div>
-
-        </div>
-
-        {/* ======================================
-            SMALLER STATS
-        ====================================== */}
-
-        <div className="dashboard-info-grid">
-
-          <div className="dashboard-info-card">
-
-            <Code2
-              size={22}
-            />
-
-            <div>
-
-              <span>
-                TECHNICAL SKILLS
-              </span>
-
-              <strong>
-                {skills.length} selected
-              </strong>
-
-            </div>
-
-          </div>
-
-          <div className="dashboard-info-card">
-
-            <CheckCircle2
-              size={22}
-            />
-
-            <div>
-
-              <span>
-                ROADMAP COMPLETED
-              </span>
-
-              <strong>
-                {completedRoadmapSkills}
-                {" / "}
-                {TOTAL_ROADMAP_SKILLS}
-              </strong>
-
-            </div>
-
-          </div>
-
-          <div className="dashboard-info-card">
-
-            <Target
-              size={22}
-            />
-
-            <div>
-
-              <span>
-                CAREER GOAL
-              </span>
-
-              <strong>
-                {answers.goal ||
-                  "Not selected"}
-              </strong>
-
-            </div>
-
-          </div>
-
-          <div className="dashboard-info-card">
-
-            <TrendingUp
-              size={22}
-            />
-
-            <div>
-
-              <span>
-                PROBLEM SOLVING
-              </span>
-
-              <strong>
-                {answers.problemSolving ||
-                  "Not selected"}
-              </strong>
-
-            </div>
-
-          </div>
-
-        </div>
-
-        {/* ======================================
-            NEXT ACTION
-        ====================================== */}
-
-        <div className="dashboard-next-card">
-
-          <div className="dashboard-next-content">
 
             <span>
-              NEXT RECOMMENDED ACTION
+              SkillPath
+              <small>Career workspace</small>
+            </span>
+          </a>
+
+          {/* WORKSPACE NAVIGATION */}
+
+          <nav
+            className="sp-workspace-nav"
+            aria-label="Workspace sections"
+          >
+            <span className="sp-nav-label">
+              WORKSPACE
             </span>
 
-            <h2>
-              {nextRecommendedSkill}
-            </h2>
+            {views.map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                className="sp-nav-item"
+                aria-pressed={activeView === id}
+                aria-controls={`sp-view-${id}`}
+                onClick={() => setActiveView(id)}
+              >
+                <Icon size={19} aria-hidden="true" />
 
-            <p>
-              Continue improving the
-              skills that will have the
-              greatest impact on your
-              career readiness.
-            </p>
+                <span>{label}</span>
+              </button>
+            ))}
+          </nav>
 
+          {/* ACCOUNT NAVIGATION */}
+
+          <nav
+            className="sp-workspace-nav sp-account-nav"
+            aria-label="Account links"
+          >
+            <span className="sp-nav-label">
+              ACCOUNT
+            </span>
+
+            <a className="sp-nav-item" href="/history">
+              <History size={19} aria-hidden="true" />
+
+              <span>Assessment history</span>
+            </a>
+
+            <a className="sp-nav-item" href="/profile">
+              <UserRound size={19} aria-hidden="true" />
+
+              <span>Profile</span>
+            </a>
+
+            {/* PRIVACY AND DATA */}
+
+            <a className="sp-nav-item" href="/privacy">
+              <ShieldCheck
+                size={19}
+                aria-hidden="true"
+              />
+
+              <span>Privacy &amp; Data</span>
+            </a>
+
+            <a className="sp-nav-item" href="/">
+              <ArrowLeft size={19} aria-hidden="true" />
+
+              <span>Home</span>
+            </a>
+
+            <button
+              type="button"
+              className="sp-nav-item sp-logout"
+              onClick={() => logoutUser()}
+            >
+              <LogOut size={19} aria-hidden="true" />
+
+              <span>Log out</span>
+            </button>
+          </nav>
+
+          {/* ACCOUNT SUMMARY */}
+
+          <div className="sp-account-summary">
+            <UserRound size={20} aria-hidden="true" />
+
+            <div>
+              <strong>
+                {currentUser.name || "SkillPath User"}
+              </strong>
+
+              <small>Your SkillPath account</small>
+            </div>
+          </div>
+        </aside>
+
+        {/* MAIN CONTENT */}
+
+        <main
+          id="sp-workspace-main"
+          className="sp-workspace-main"
+          tabIndex={-1}
+        >
+          <header className="sp-workspace-header">
+            <div>
+              <p className="sp-kicker">
+                YOUR CAREER WORKSPACE
+              </p>
+
+              <h1>
+                Welcome back
+                {currentUser.name
+                  ? `, ${currentUser.name}`
+                  : ""}
+                .
+              </h1>
+
+              <p>
+                Track your career journey and continue
+                learning.
+              </p>
+            </div>
+
+            <a
+              className="continue-button sp-assessment-action"
+              href="/assessment"
+            >
+              <RefreshCw size={17} aria-hidden="true" />
+
+              {report
+                ? "Retake assessment"
+                : "Start assessment"}
+            </a>
+          </header>
+
+          {/* STORAGE RECOVERY NOTICE */}
+
+          {storageNotice && (
+            <div className="question-card" role="status">
+              <p>{storageNotice}</p>
+
+              <button
+                type="button"
+                className="summary-edit"
+                onClick={() => window.location.reload()}
+              >
+                Retry sync
+              </button>
+            </div>
+          )}
+
+          <div className="sp-workspace-content">
+
+            {/* OVERVIEW AND LEARNING ROADMAP */}
+
+            <CareerDashboardPanel
+              report={report}
+              activeView={activeView}
+              onViewChange={setActiveView}
+            />
+
+            {/* CAREER ASSISTANT */}
+
+            <section
+              className="sp-view"
+              id="sp-view-assistant"
+              aria-labelledby="sp-assistant-title"
+              hidden={activeView !== "assistant"}
+            >
+              <div className="sp-section-heading">
+                <p className="sp-kicker">
+                  LEARN WITH GUIDANCE
+                </p>
+
+                <h2 id="sp-assistant-title">
+                  Career assistant
+                </h2>
+
+                <p>
+                  Explore your next learning steps and ask
+                  about your saved report.
+                </p>
+              </div>
+
+              {report && (
+                <CareerGuidance
+                  key={`guidance:${currentUser.id}:${report.completedAt}`}
+                  report={report}
+                  accountId={String(currentUser.id)}
+                />
+              )}
+
+              <CareerChatbot
+                key={`chatbot:${currentUser.id}:${report?.completedAt || "no-report"}`}
+                report={report}
+              />
+            </section>
+
+            {/* CAREER EXPLORER */}
+
+            <section
+              className="sp-view"
+              id="sp-view-explore"
+              aria-label="Explore careers"
+              hidden={activeView !== "explore"}
+            >
+              <CareerExplorer
+                key={`explorer:${currentUser.id}`}
+                report={report}
+              />
+            </section>
           </div>
 
-          <button
-            type="button"
-            className="primary-button"
-            onClick={() => {
-              window.location.href =
-                "/roadmap";
-            }}
-          >
-            Continue Roadmap
+          {/* FOOTER */}
 
-            <ArrowRight
-              size={18}
-            />
-          </button>
-
-        </div>
-
-        {/* ======================================
-            QUICK ACTIONS
-        ====================================== */}
-
-        <div className="dashboard-actions">
-
-          <button
-            type="button"
-            className="dashboard-action-card"
-            onClick={() => {
-              window.location.href =
-                "/results";
-            }}
-          >
-            <Target
-              size={22}
-            />
-
-            <div>
-
-              <strong>
-                View Career Analysis
-              </strong>
-
-              <span>
-                Review strengths and
-                skill gaps.
-              </span>
-
-            </div>
-
-            <ArrowRight
-              size={18}
-            />
-
-          </button>
-
-          <button
-            type="button"
-            className="dashboard-action-card"
-            onClick={() => {
-              window.location.href =
-                "/roadmap";
-            }}
-          >
-            <Map
-              size={22}
-            />
-
-            <div>
-
-              <strong>
-                Continue My Roadmap
-              </strong>
-
-              <span>
-                Continue learning and
-                track progress.
-              </span>
-
-            </div>
-
-            <ArrowRight
-              size={18}
-            />
-
-          </button>
-
-        </div>
-
+          <div className="sp-workspace-footer">
+            SkillPath · Build your skills at your own pace.
+          </div>
+        </main>
       </div>
-
     </div>
   );
 }

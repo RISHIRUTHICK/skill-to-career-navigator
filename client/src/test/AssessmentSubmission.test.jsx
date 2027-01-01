@@ -1,462 +1,119 @@
-import {
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
-
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
-import {
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
-
-// ======================================
-// MOCK CAREER ANALYSIS
-// ======================================
-
-vi.mock(
-  "../utils/careerAnalysis",
-  () => ({
-    analyzeCareer: vi.fn(() => ({
-      recommendedCareer:
-        "Data / AI Engineer",
-
-      readinessScore: 78,
-    })),
-  })
-);
-
-// ======================================
-// MOCK AUTH
-// ======================================
-
-vi.mock(
-  "../utils/auth",
-  () => ({
-    getAuthToken: vi.fn(),
-    clearAuthSession: vi.fn(),
-  })
-);
-
-import {
-  getAuthToken,
-} from "../utils/auth";
-
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Assessment from "../Pages/Assessment";
 
-// ======================================
-// COMPLETE ALL SIX STEPS
-// ======================================
+const account = { id: "user-123", name: "Test User" };
+const marker = "test-session-marker";
+const prefix = `skillPathSyncPending:${account.id}:`;
+let request;
+let acknowledged;
 
-async function completeAssessment(
-  user
-) {
-  // STEP 1
-  await user.click(
-    screen.getByRole(
-      "button",
-      {
-        name:
-          "Computer Science",
-      }
-    )
-  );
-
-  await user.click(
-    screen.getByRole(
-      "button",
-      {
-        name: /Continue/i,
-      }
-    )
-  );
-
-  // STEP 2
-  await user.click(
-    screen.getByRole(
-      "button",
-      {
-        name: "Python",
-      }
-    )
-  );
-
-  await user.click(
-    screen.getByRole(
-      "button",
-      {
-        name:
-          "Machine Learning",
-      }
-    )
-  );
-
-  await user.click(
-    screen.getByRole(
-      "button",
-      {
-        name: /Continue/i,
-      }
-    )
-  );
-
-  // STEP 3
-  await user.click(
-    screen.getByRole(
-      "button",
-      {
-        name:
-          "Internship experience",
-      }
-    )
-  );
-
-  await user.click(
-    screen.getByRole(
-      "button",
-      {
-        name: /Continue/i,
-      }
-    )
-  );
-
-  // STEP 4
-  await user.click(
-    screen.getByRole(
-      "button",
-      {
-        name:
-          "Intermediate",
-      }
-    )
-  );
-
-  await user.click(
-    screen.getByRole(
-      "button",
-      {
-        name: /Continue/i,
-      }
-    )
-  );
-
-  // STEP 5
-  await user.click(
-    screen.getByRole(
-      "button",
-      {
-        name: "Data & AI",
-      }
-    )
-  );
-
-  await user.click(
-    screen.getByRole(
-      "button",
-      {
-        name: /Continue/i,
-      }
-    )
-  );
-
-  // STEP 6
-  await user.click(
-    screen.getByRole(
-      "button",
-      {
-        name:
-          "Get my first job",
-      }
-    )
-  );
+function response(status, data) {
+  return { status, ok: status >= 200 && status < 300, json: async () => data };
+}
+function pendingKeys() {
+  return Object.keys(localStorage).filter(key => key.startsWith(prefix));
+}
+function reportPosts() {
+  return request.mock.calls.filter(([url, options]) => String(url).endsWith("/api/assessments/reports") && options?.method === "POST");
+}
+async function completeAssessment(user) {
+  for (const choices of [
+    ["Computer Science"], ["Python", "Machine Learning"],
+    ["Internship experience"], ["Intermediate"], ["Data Science & AI"],
+  ]) {
+    for (const name of choices) await user.click(screen.getByRole("button", { name }));
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+  }
+  expect(screen.getByText("STEP 6 OF 6")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Review your assessment" })).toBeInTheDocument();
+  const generate = screen.getByRole("button", { name: "Generate Roadmap" });
+  expect(generate).toBeEnabled();
+  await user.click(generate);
 }
 
-describe(
-  "Assessment submission",
-  () => {
-    beforeEach(() => {
-      vi.clearAllMocks();
+beforeEach(() => {
+  localStorage.clear();
+  localStorage.setItem("skillPathUser", JSON.stringify(account));
+  localStorage.setItem("skillPathSessionMarker", marker);
+  vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  acknowledged = null;
+  request = vi.fn(async (url, options) => {
+    const path = new URL(url, window.location.origin).pathname;
+    if (path === "/api/assessments/reports" && options?.method === "POST") {
+      const { report } = JSON.parse(options.body);
+      acknowledged = report;
+      return response(201, { success: true, assessmentId: "assessment-123", assessment: report });
+    }
+    if (path.endsWith("/progress") && options?.method === "GET" && acknowledged) {
+      return response(200, { success: true, reportId: acknowledged.completedAt, completedSteps: [] });
+    }
+    throw new Error(`Unexpected test request: ${path}`);
+  });
+  vi.stubGlobal("fetch", request);
+});
 
-      localStorage.clear();
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
 
-      window.scrollTo =
-        vi.fn();
+describe("Assessment submission", () => {
+  it("sends an account-scoped weighted report and removes its recovery copy after exact confirmation", async () => {
+    const user = userEvent.setup();
+    render(<Assessment />);
+    await completeAssessment(user);
+    expect(await screen.findByRole("heading", { name: "Your career roadmap is ready." })).toBeInTheDocument();
+    expect(await screen.findByRole("progressbar", { name: "Learning progress" })).toHaveAttribute("aria-valuenow", "0");
+    expect(reportPosts()).toHaveLength(1);
+    const [, options] = reportPosts()[0];
+    expect(options).toEqual(expect.objectContaining({
+      credentials: "include", cache: "no-store",
+      headers: { "Content-Type": "application/json", "X-SkillPath-Request": "1", "X-SkillPath-Session": marker },
+    }));
+    const body = JSON.parse(options.body);
+    expect(body.accountId).toBe(account.id);
+    expect(body.report).toEqual(expect.objectContaining({
+      education: "Computer Science", technicalSkills: ["Python", "Machine Learning"],
+      experience: "Internship experience", problemSolving: "Intermediate",
+      careerInterest: "Data Science & AI", recommendedCareer: "Data Science & AI",
+      skillMatch: 55, matchedSkills: ["Python", "Machine Learning"],
+      missingSkills: ["Data Science", "SQL"], roadmap: expect.arrayContaining([expect.objectContaining({ title: "Learn SQL" })]),
+    }));
+    expect(Number.isFinite(Date.parse(body.report.completedAt))).toBe(true);
+    expect(pendingKeys()).toHaveLength(0);
+    expect(localStorage.getItem("skillPathAssessment")).toBeNull();
+    expect(localStorage.getItem(`skillPathAssessment:${account.id}`)).toBeNull();
+  }, 20000);
 
-     globalThis.fetch =
-  vi.fn();
-    });
+  it("refuses to store or upload an assessment without an authenticated session marker", async () => {
+    localStorage.removeItem("skillPathSessionMarker");
+    const user = userEvent.setup();
+    render(<Assessment />);
+    await completeAssessment(user);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/could not be confirmed or queued/i);
+    expect(screen.getByRole("heading", { name: "Review your assessment" })).toBeInTheDocument();
+    expect(request).not.toHaveBeenCalled();
+    expect(Object.keys(localStorage).filter(key => /^skillPath(Assessment|SyncPending)/.test(key))).toHaveLength(0);
+  }, 20000);
 
-    // ======================================
-    // TEST 1: COMPLETE + SAVE TO SERVER
-    // ======================================
-
-    it(
-      "saves a completed assessment locally and sends it to the backend",
-      async () => {
-        const user =
-          userEvent.setup();
-
-        getAuthToken.mockReturnValue(
-          "test-token"
-        );
-
-        fetch.mockResolvedValue({
-          ok: true,
-          status: 201,
-
-          json: vi.fn().mockResolvedValue({
-            success: true,
-
-            assessment: {
-              _id:
-                "assessment-123",
-            },
-          }),
-        });
-
-        render(<Assessment />);
-
-        await completeAssessment(
-          user
-        );
-
-        expect(
-          screen.getByText(
-            "STEP 6 OF 6"
-          )
-        ).toBeInTheDocument();
-
-        const finishButton =
-          screen.getByRole(
-            "button",
-            {
-              name:
-                /Finish Assessment/i,
-            }
-          );
-
-        expect(
-          finishButton
-        ).toBeEnabled();
-
-        await user.click(
-          finishButton
-        );
-
-        await waitFor(() => {
-          expect(
-            fetch
-          ).toHaveBeenCalledTimes(
-            1
-          );
-        });
-
-        // ======================================
-        // CHECK API REQUEST
-        // ======================================
-
-        expect(
-          fetch
-        ).toHaveBeenCalledWith(
-          expect.stringContaining(
-            "/api/assessments"
-          ),
-          expect.objectContaining({
-            method: "POST",
-
-            headers:
-              expect.objectContaining({
-                "Content-Type":
-                  "application/json",
-
-                Authorization:
-                  "Bearer test-token",
-              }),
-          })
-        );
-
-        // ======================================
-        // CHECK REQUEST BODY
-        // ======================================
-
-        const fetchOptions =
-          fetch.mock.calls[0][1];
-
-        const requestBody =
-          JSON.parse(
-            fetchOptions.body
-          );
-
-        expect(
-          requestBody
-        ).toEqual(
-          expect.objectContaining({
-            education:
-              "Computer Science",
-
-            technicalSkills: [
-              "Python",
-              "Machine Learning",
-            ],
-
-            experience:
-              "Internship experience",
-
-            problemSolving:
-              "Intermediate",
-
-            careerInterest:
-              "Data & AI",
-
-            goal:
-              "Get my first job",
-
-            recommendedCareer:
-              "Data / AI Engineer",
-
-            readinessScore: 78,
-          })
-        );
-
-        // ======================================
-        // CHECK LOCAL ASSESSMENT
-        // ======================================
-
-        const savedAssessment =
-          JSON.parse(
-            localStorage.getItem(
-              "skillPathAssessment"
-            )
-          );
-
-        expect(
-          savedAssessment
-        ).toEqual(
-          expect.objectContaining({
-            education:
-              "Computer Science",
-
-            technicalSkills: [
-              "Python",
-              "Machine Learning",
-            ],
-
-            experience:
-              "Internship experience",
-
-            problemSolving:
-              "Intermediate",
-
-            careerInterest:
-              "Data & AI",
-
-            goal:
-              "Get my first job",
-          })
-        );
-
-        // ======================================
-        // CHECK MONGODB ID
-        // ======================================
-
-        expect(
-          localStorage.getItem(
-            "skillPathAssessmentId"
-          )
-        ).toBe(
-          "assessment-123"
-        );
-
-        // ======================================
-        // NO PENDING SYNC
-        // ======================================
-
-        expect(
-          localStorage.getItem(
-            "skillPathSyncPending"
-          )
-        ).toBeNull();
-      },
-      20000
-    );
-
-    // ======================================
-    // TEST 2: NO TOKEN / LOCAL FALLBACK
-    // ======================================
-
-    it(
-      "keeps the assessment locally and marks it for sync when no login token exists",
-      async () => {
-        const user =
-          userEvent.setup();
-
-        getAuthToken.mockReturnValue(
-          null
-        );
-
-        render(<Assessment />);
-
-        await completeAssessment(
-          user
-        );
-
-        await user.click(
-          screen.getByRole(
-            "button",
-            {
-              name:
-                /Finish Assessment/i,
-            }
-          )
-        );
-
-        await waitFor(() => {
-          expect(
-            localStorage.getItem(
-              "skillPathSyncPending"
-            )
-          ).toBe("true");
-        });
-
-        // ======================================
-        // LOCAL ASSESSMENT EXISTS
-        // ======================================
-
-        const savedAssessment =
-          JSON.parse(
-            localStorage.getItem(
-              "skillPathAssessment"
-            )
-          );
-
-        expect(
-          savedAssessment
-        ).toEqual(
-          expect.objectContaining({
-            education:
-              "Computer Science",
-
-            careerInterest:
-              "Data & AI",
-
-            goal:
-              "Get my first job",
-          })
-        );
-
-        // ======================================
-        // NO BACKEND REQUEST WITHOUT TOKEN
-        // ======================================
-
-        expect(
-          fetch
-        ).not.toHaveBeenCalled();
-      },
-      20000
-    );
-  }
-);
+  it("keeps an account-scoped recovery copy when the network is unavailable", async () => {
+    request.mockRejectedValue(new TypeError("Network unavailable"));
+    const user = userEvent.setup();
+    render(<Assessment />);
+    await completeAssessment(user);
+    expect(await screen.findByText(/recovery copy is queued on this browser/i)).toBeInTheDocument();
+    expect(await screen.findByText(/progress has not been confirmed/i)).toBeInTheDocument();
+    expect(reportPosts().length).toBeGreaterThan(0);
+    const [key] = pendingKeys();
+    expect(pendingKeys()).toHaveLength(1);
+    const queued = JSON.parse(localStorage.getItem(key));
+    expect(queued).toEqual(JSON.parse(reportPosts()[0][1].body).report);
+    expect(key).toBe(prefix + queued.completedAt);
+    expect(localStorage.getItem("skillPathAssessment")).toBeNull();
+    expect(localStorage.getItem("skillPathSyncPending")).toBeNull();
+  }, 20000);
+});

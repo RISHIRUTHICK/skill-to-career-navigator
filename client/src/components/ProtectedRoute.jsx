@@ -1,288 +1,74 @@
-import {
-  LoaderCircle,
-  ShieldCheck,
-} from "lucide-react";
+import { useEffect, useState } from "react";
+import { getSessionMarker, getSavedUser } from "../utils/auth";
 
-import {
-  useEffect,
-  useState,
-} from "react";
+const API = (import.meta.env.VITE_API_URL || "http://localhost:5000").replace(/\/+$/, "");
 
-import {
-  clearAuthSession,
-  getAuthToken,
-  verifyAuthSession,
-} from "../utils/auth";
-
-function ProtectedRoute({
-  children,
-}) {
-  const [
-    status,
-    setStatus,
-  ] = useState("checking");
-
-  const [
-    loadingMessage,
-    setLoadingMessage,
-  ] = useState(
-    "Verifying your SkillPath session..."
-  );
+export default function ProtectedRoute({ children }) {
+  const [state, setState] = useState("checking");
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let active = true;
-
-    let slowServerTimer = null;
-    let verySlowServerTimer = null;
-
-    const protectPage =
-      async () => {
-        // ======================================
-        // FIRST CHECK: TOKEN MUST EXIST
-        // ======================================
-
-        const token =
-          getAuthToken();
-
-        if (!token) {
-          if (active) {
-            setStatus(
-              "unauthenticated"
-            );
-          }
-
-          window.location.replace(
-            "/login"
-          );
-
-          return;
-        }
-
-        // ======================================
-        // INITIAL LOADING MESSAGE
-        // ======================================
-
-        if (active) {
-          setLoadingMessage(
-            "Verifying your SkillPath session..."
-          );
-        }
-
-        // ======================================
-        // SLOW SERVER MESSAGE
-        // ======================================
-
-        slowServerTimer =
-          window.setTimeout(() => {
-            if (active) {
-              setLoadingMessage(
-                "Connecting to the SkillPath server. This may take a few extra seconds."
-              );
-            }
-          }, 4000);
-
-        // ======================================
-        // VERY SLOW SERVER MESSAGE
-        // ======================================
-
-        verySlowServerTimer =
-          window.setTimeout(() => {
-            if (active) {
-              setLoadingMessage(
-                "SkillPath is still preparing your account. Please keep this page open."
-              );
-            }
-          }, 12000);
-
-        // ======================================
-        // VERIFY TOKEN WITH BACKEND
-        // ======================================
-
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 15000);
+    const reloadOnSessionChange = (event) => {
+      if (event.key === null || event.key === "skillPathSessionMarker") {
+        window.location.reload();
+      } else if (event.key === "skillPathUser") {
         try {
-          const result =
-            await verifyAuthSession();
-
-          if (!active) {
-            return;
-          }
-
-          window.clearTimeout(
-            slowServerTimer
-          );
-
-          window.clearTimeout(
-            verySlowServerTimer
-          );
-
-          // ======================================
-          // INVALID SESSION
-          // ======================================
-
-          if (
-            !result?.success ||
-            !result?.user
-          ) {
-            clearAuthSession();
-
-            setStatus(
-              "unauthenticated"
-            );
-
-            window.location.replace(
-              "/login"
-            );
-
-            return;
-          }
-
-          // ======================================
-          // SESSION VERIFIED
-          // ======================================
-
-          setLoadingMessage(
-            "Session verified. Opening your account..."
-          );
-
-          setStatus(
-            "authenticated"
-          );
-        } catch (error) {
-          console.error(
-            "Protected route verification failed:",
-            error
-          );
-
-          if (!active) {
-            return;
-          }
-
-          window.clearTimeout(
-            slowServerTimer
-          );
-
-          window.clearTimeout(
-            verySlowServerTimer
-          );
-
-          clearAuthSession();
-
-          setStatus(
-            "unauthenticated"
-          );
-
-          window.location.replace(
-            "/login"
-          );
-        }
-      };
-
-    protectPage();
-
-    return () => {
-      active = false;
-
-      if (slowServerTimer) {
-        window.clearTimeout(
-          slowServerTimer
-        );
-      }
-
-      if (verySlowServerTimer) {
-        window.clearTimeout(
-          verySlowServerTimer
-        );
+          if (JSON.parse(event.oldValue)?.id !== JSON.parse(event.newValue)?.id) window.location.reload();
+        } catch { window.location.reload(); }
       }
     };
-  }, []);
+    window.addEventListener("storage", reloadOnSessionChange);
+    const checkRestoredPage = (event) => { if (event.persisted) window.location.reload(); };
+    window.addEventListener("pageshow", checkRestoredPage);
+    async function check() {
+      try {
+        const marker = getSessionMarker();
+        const id = getSavedUser()?.id;
+        if (!marker || !id) { window.location.replace("/login"); return; }
+        const response = await fetch(`${API}/api/auth/me`, {
+          credentials: "include",
+          headers: { "X-SkillPath-Request": "1", "X-SkillPath-Session": marker },
+          cache: "no-store", signal: controller.signal,
+        });
+        if (!active) return;
+        if (response.status === 401 || response.status === 403 || response.status === 404) {
+          // Remove only the rejected session, never a newer login from another tab.
+          if (getSessionMarker() === marker && String(getSavedUser()?.id) === String(id)) {
+            localStorage.removeItem("skillPathSessionMarker");
+            localStorage.removeItem("skillPathUser");
+          }
+          window.location.replace("/login"); return;
+        }
+        if (!response.ok) throw new Error("Session verification unavailable");
+        const data = await response.json();
+        if (!active) return;
+        if (!data.success || String(data.user?.id) !== String(id) ||
+            getSessionMarker() !== marker || String(getSavedUser()?.id) !== String(id)) {
+          setState("mismatch"); return;
+        }
+        setState("verified");
+      } catch {
+        if (active) setState("unavailable");
+      } finally { window.clearTimeout(timeout); }
+    }
+    void check();
+    return () => {
+      active = false;
+      controller.abort();
+      window.clearTimeout(timeout);
+      window.removeEventListener("storage", reloadOnSessionChange);
+      window.removeEventListener("pageshow", checkRestoredPage);
+    };
+  }, [attempt]);
 
-  // ======================================
-  // CHECKING SESSION
-  // ======================================
-
-  if (
-    status === "checking"
-  ) {
-    return (
-      <div className="auth-page">
-
-        <div className="auth-background-glow" />
-
-        <div className="auth-container">
-
-          <div className="auth-card">
-
-            <div className="auth-heading">
-
-              <div
-                className="auth-brand"
-                style={{
-                  marginBottom:
-                    "18px",
-                }}
-              >
-                <div className="logo-icon">
-                  <ShieldCheck
-                    size={21}
-                  />
-                </div>
-
-                <span>
-                  SkillPath
-                </span>
-              </div>
-
-              <span className="auth-label">
-                SECURE SESSION
-              </span>
-
-              <h1>
-                Preparing your
-                <span>
-                  {" "}
-                  account...
-                </span>
-              </h1>
-
-              <div
-                className="auth-loading-message"
-                aria-live="polite"
-              >
-                <LoaderCircle
-                  size={18}
-                  className="auth-loading-spinner"
-                />
-
-                <span>
-                  {loadingMessage}
-                </span>
-              </div>
-
-            </div>
-
-          </div>
-
-        </div>
-
-      </div>
-    );
-  }
-
-  // ======================================
-  // BLOCK PAGE
-  // ======================================
-
-  if (
-    status !==
-    "authenticated"
-  ) {
-    return null;
-  }
-
-  // ======================================
-  // ALLOW PAGE
-  // ======================================
-
-  return children;
+  if (state === "verified") return children;
+  return <div className="dashboard-page"><div className="dashboard-container"><div className="dashboard-empty" role="status">
+    <h1>{state === "checking" ? "Verifying your account…" : "Account verification required"}</h1>
+    {state !== "checking" && <><p>{state === "mismatch" ? "The saved session does not match your account. Please log in again." : "Start the SkillPath backend and retry. Your private dashboard cannot be opened without verification."}</p>
+    <button type="button" className="dashboard-retake-button" onClick={() => { setState("checking"); setAttempt(n => n + 1); }}>Retry</button>
+    <button type="button" className="dashboard-retake-button" onClick={() => window.location.replace("/login")}>Log in</button></>}
+  </div></div></div>;
 }
-
-export default ProtectedRoute;

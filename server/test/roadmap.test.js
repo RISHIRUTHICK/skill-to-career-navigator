@@ -1,439 +1,85 @@
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-} from "vitest";
-
-import request from "supertest";
-import mongoose from "mongoose";
-import jwt from "jsonwebtoken";
-
-import {
-  MongoMemoryServer,
-} from "mongodb-memory-server";
-
-import app from "../app.js";
-
-import User from "../models/User.js";
-import RoadmapProgress from "../models/RoadmapProgress.js";
-
-let mongoServer;
-
-let userOne;
-let userTwo;
-
-let tokenOne;
-let tokenTwo;
-
-// ======================================
-// TEST JWT SECRET
-// ======================================
-
-process.env.JWT_SECRET =
-  "skillpath-test-jwt-secret";
-
-// ======================================
-// CREATE TEST JWT
-// ======================================
-
-function createTestToken(userId) {
-  return jwt.sign(
-    {
-      userId:
-        userId.toString(),
-    },
-
-    process.env.JWT_SECRET,
-
-    {
-      expiresIn: "1h",
-    }
-  );
+import { beforeEach, describe, expect, it } from 'vitest';
+import { setupSuite, RoadmapProgress, sampleReport } from './sessionTestHelpers.mjs';
+const { api, createUser, login } = setupSuite();
+let a, b;
+beforeEach(async () => {
+  await createUser(); await createUser('other@example.com', 'Other User');
+  a = await login(); b = await login('other@example.com');
+});
+const items = ['Data / AI Engineer-0-0', 'Data / AI Engineer-0-1'];
+const get = s => api('get', '/api/roadmap-progress', s);
+const put = (s, completedItems) => api('put', '/api/roadmap-progress', s).send({ completedItems });
+const reports = '/api/assessments/reports';
+async function setupReport() {
+  const report = sampleReport();
+  const saved = await api('post', reports, a).send({ accountId: a.user.id, report });
+  expect(saved.status).toBe(200);
+  return reports + '/' + encodeURIComponent(report.completedAt) + '/progress';
 }
+const operate = (path, s, action, step, accountId = s.user.id) => api('put', path, s).send({ accountId, action, step });
+const read = (path, s, accountId = s.user.id) => api('get', path, s).query({ accountId });
 
-// ======================================
-// TEMPORARY TEST DATABASE
-// ======================================
-
-beforeAll(
-  async () => {
-    mongoServer =
-      await MongoMemoryServer.create();
-
-    await mongoose.connect(
-      mongoServer.getUri()
-    );
-  },
-  300000
-);
-
-// ======================================
-// CREATE TEST USERS
-// ======================================
-
-beforeEach(
-  async () => {
-    userOne =
-      await User.create({
-        name:
-          "User One",
-
-        email:
-          "userone@example.com",
-
-        passwordHash:
-          "test-password-hash",
-      });
-
-    userTwo =
-      await User.create({
-        name:
-          "User Two",
-
-        email:
-          "usertwo@example.com",
-
-        passwordHash:
-          "test-password-hash",
-      });
-
-    tokenOne =
-      createTestToken(
-        userOne._id
-      );
-
-    tokenTwo =
-      createTestToken(
-        userTwo._id
-      );
-  }
-);
-
-// ======================================
-// CLEAN DATABASE
-// ======================================
-
-afterEach(
-  async () => {
-    await RoadmapProgress.deleteMany(
-      {}
-    );
-
-    await User.deleteMany(
-      {}
-    );
-  }
-);
-
-// ======================================
-// CLOSE TEST DATABASE
-// ======================================
-
-afterAll(
-  async () => {
-    await mongoose.disconnect();
-
-    if (mongoServer) {
-      await mongoServer.stop();
-    }
-  },
-  30000
-);
-
-describe(
-  "Roadmap Progress API",
-  () => {
-
-    // ======================================
-    // TEST 1: PROTECTED ROUTE
-    // ======================================
-
-    it(
-      "blocks roadmap access without a JWT",
-      async () => {
-        const response =
-          await request(app)
-            .get(
-              "/api/roadmap-progress"
-            );
-
-        expect(
-          response.status
-        ).toBe(401);
-
-        expect(
-          response.body.success
-        ).toBe(false);
-
-        expect(
-          response.body.message
-        ).toBe(
-          "Authentication required."
-        );
-      }
-    );
-
-    // ======================================
-    // TEST 2: EMPTY PROGRESS
-    // ======================================
-
-    it(
-      "returns empty progress for a user with no saved roadmap",
-      async () => {
-        const response =
-          await request(app)
-            .get(
-              "/api/roadmap-progress"
-            )
-            .set(
-              "Authorization",
-              `Bearer ${tokenOne}`
-            );
-
-        expect(
-          response.status
-        ).toBe(200);
-
-        expect(
-          response.body.success
-        ).toBe(true);
-
-        expect(
-          response.body.message
-        ).toBe(
-          "No roadmap progress found yet."
-        );
-
-        expect(
-          response.body.completedItems
-        ).toEqual([]);
-      }
-    );
-
-    // ======================================
-    // TEST 3: SAVE + CLEAN PROGRESS
-    // ======================================
-
-    it(
-      "saves roadmap progress and removes duplicates or invalid items",
-      async () => {
-        const response =
-          await request(app)
-            .put(
-              "/api/roadmap-progress"
-            )
-            .set(
-              "Authorization",
-              `Bearer ${tokenOne}`
-            )
-            .send({
-              completedItems: [
-                "Data / AI Engineer-0-0",
-                "Data / AI Engineer-0-1",
-                "Data / AI Engineer-0-0",
-                "   Data / AI Engineer-1-0   ",
-                "",
-                "   ",
-                null,
-                123,
-              ],
-            });
-
-        expect(
-          response.status
-        ).toBe(200);
-
-        expect(
-          response.body.success
-        ).toBe(true);
-
-        expect(
-          response.body.message
-        ).toBe(
-          "Roadmap progress saved successfully."
-        );
-
-        expect(
-          response.body.completedItems
-        ).toEqual([
-          "Data / AI Engineer-0-0",
-          "Data / AI Engineer-0-1",
-          "Data / AI Engineer-1-0",
-        ]);
-
-        // ======================================
-        // VERIFY DATABASE
-        // ======================================
-
-        const savedProgress =
-          await RoadmapProgress.findOne({
-            user:
-              userOne._id,
-          });
-
-        expect(
-          savedProgress
-        ).not.toBeNull();
-
-        expect(
-          savedProgress.user.toString()
-        ).toBe(
-          userOne._id.toString()
-        );
-
-        expect(
-          savedProgress.completedItems
-        ).toEqual([
-          "Data / AI Engineer-0-0",
-          "Data / AI Engineer-0-1",
-          "Data / AI Engineer-1-0",
-        ]);
-      }
-    );
-
-    // ======================================
-    // TEST 4: GET SAVED PROGRESS
-    // ======================================
-
-    it(
-      "returns previously saved roadmap progress",
-      async () => {
-        await request(app)
-          .put(
-            "/api/roadmap-progress"
-          )
-          .set(
-            "Authorization",
-            `Bearer ${tokenOne}`
-          )
-          .send({
-            completedItems: [
-              "Data / AI Engineer-0-0",
-              "Data / AI Engineer-0-1",
-            ],
-          });
-
-        const response =
-          await request(app)
-            .get(
-              "/api/roadmap-progress"
-            )
-            .set(
-              "Authorization",
-              `Bearer ${tokenOne}`
-            );
-
-        expect(
-          response.status
-        ).toBe(200);
-
-        expect(
-          response.body.success
-        ).toBe(true);
-
-        expect(
-          response.body.message
-        ).toBe(
-          "Roadmap progress retrieved successfully."
-        );
-
-        expect(
-          response.body.completedItems
-        ).toEqual([
-          "Data / AI Engineer-0-0",
-          "Data / AI Engineer-0-1",
-        ]);
-      }
-    );
-
-    // ======================================
-    // TEST 5: INVALID DATA
-    // ======================================
-
-    it(
-      "rejects completedItems when it is not an array",
-      async () => {
-        const response =
-          await request(app)
-            .put(
-              "/api/roadmap-progress"
-            )
-            .set(
-              "Authorization",
-              `Bearer ${tokenOne}`
-            )
-            .send({
-              completedItems:
-                "not-an-array",
-            });
-
-        expect(
-          response.status
-        ).toBe(400);
-
-        expect(
-          response.body.success
-        ).toBe(false);
-
-        expect(
-          response.body.message
-        ).toBe(
-          "completedItems must be an array."
-        );
-      }
-    );
-
-    // ======================================
-    // TEST 6: USER ISOLATION
-    // ======================================
-
-    it(
-      "keeps roadmap progress isolated between users",
-      async () => {
-        await request(app)
-          .put(
-            "/api/roadmap-progress"
-          )
-          .set(
-            "Authorization",
-            `Bearer ${tokenOne}`
-          )
-          .send({
-            completedItems: [
-              "Data / AI Engineer-0-0",
-              "Data / AI Engineer-0-1",
-            ],
-          });
-
-        const userTwoResponse =
-          await request(app)
-            .get(
-              "/api/roadmap-progress"
-            )
-            .set(
-              "Authorization",
-              `Bearer ${tokenTwo}`
-            );
-
-        expect(
-          userTwoResponse.status
-        ).toBe(200);
-
-        expect(
-          userTwoResponse.body
-            .completedItems
-        ).toEqual([]);
-
-        expect(
-          userTwoResponse.body.message
-        ).toBe(
-          "No roadmap progress found yet."
-        );
-      }
-    );
-  }
-);
+describe('Roadmap Progress API', () => {
+  it('blocks roadmap access without a session', async () => {
+    const r = await get();
+    expect(r.status).toBe(401);
+    expect(r.body).toMatchObject({ success: false, message: 'Please log in again.' });
+  });
+  it('returns empty progress for a user with no saved roadmap', async () => {
+    const r = await get(a);
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ success: true, message: 'No roadmap progress found yet.', completedItems: [] });
+  });
+  it('saves roadmap progress and removes duplicate and blank strings', async () => {
+    const expected = [...items, 'Data / AI Engineer-1-0'];
+    const r = await put(a, [...items, items[0], '   Data / AI Engineer-1-0   ', '', '   ']);
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ success: true, message: 'Roadmap progress saved successfully.', completedItems: expected });
+    const saved = await RoadmapProgress.findOne({ user: a.user.id });
+    expect(saved.user.toString()).toBe(a.user.id);
+    expect(saved.completedItems).toEqual(expected);
+  });
+  it('returns previously saved roadmap progress', async () => {
+    expect((await put(a, items)).status).toBe(200);
+    const r = await get(a);
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ success: true, message: 'Roadmap progress retrieved successfully.', completedItems: items });
+  });
+  it('rejects completedItems when it is not an array', async () => {
+    const r = await put(a, 'not-an-array');
+    expect(r.status).toBe(400);
+    expect(r.body).toMatchObject({ success: false, message: 'completedItems must be an array of up to 200 short strings.' });
+  });
+  it('keeps roadmap progress isolated between users', async () => {
+    expect((await put(a, items)).status).toBe(200);
+    const r = await get(b);
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ message: 'No roadmap progress found yet.', completedItems: [] });
+    expect((await get(a)).body.completedItems).toEqual(items);
+  });
+  it('rejects non-string roadmap entries instead of partially saving them', async () => {
+    expect((await put(a, items)).status).toBe(200);
+    expect((await put(a, ['new-item', null, 123])).status).toBe(400);
+    expect((await get(a)).body.completedItems).toEqual(items);
+  });
+  it('persists per-report progress and supports idempotent completion, undo and reset', async () => {
+    const path = await setupReport();
+    expect((await read(path, a)).body.completedSteps).toEqual([]);
+    for (const step of [1, 1, 2]) expect((await operate(path, a, 'complete', step)).status).toBe(200);
+    const restored = await read(path, a);
+    expect(restored.status).toBe(200); expect(restored.body.completedSteps).toEqual([1, 2]);
+    expect((await operate(path, a, 'uncomplete', 1)).body.completedSteps).toEqual([2]);
+    expect((await operate(path, a, 'reset')).body.completedSteps).toEqual([]);
+    expect((await read(path, a)).body.completedSteps).toEqual([]);
+  });
+  it('rejects invalid task numbers and cross-account report progress', async () => {
+    const path = await setupReport();
+    expect((await operate(path, a, 'complete', 99)).status).toBe(400);
+    expect((await operate(path, a, 'complete', 1)).status).toBe(200);
+    expect((await read(path, b, a.user.id)).status).toBe(403);
+    expect((await operate(path, b, 'reset', undefined, a.user.id)).status).toBe(403);
+    expect((await read(path, b)).status).toBe(404);
+    expect((await operate(path, b, 'complete', 2)).status).toBe(404);
+    expect((await read(path, a)).body.completedSteps).toEqual([1]);
+  });
+});

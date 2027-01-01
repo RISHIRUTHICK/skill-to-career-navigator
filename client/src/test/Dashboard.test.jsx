@@ -1,420 +1,105 @@
-import {
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
-
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
-import {
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
-
-// ======================================
-// MOCK AUTH
-// ======================================
-
-vi.mock(
-  "../utils/auth",
-  () => ({
-    getSavedUser: vi.fn(),
-    logoutUser: vi.fn(),
-    verifyAuthSession: vi.fn(),
-  })
-);
-
-// ======================================
-// MOCK CAREER ANALYSIS
-// ======================================
-
-vi.mock(
-  "../utils/careerAnalysis",
-  () => ({
-    analyzeCareer: vi.fn(),
-  })
-);
-
-import {
-  getSavedUser,
-  logoutUser,
-  verifyAuthSession,
-} from "../utils/auth";
-
-import {
-  analyzeCareer,
-} from "../utils/careerAnalysis";
-
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Dashboard from "../Pages/Dashboard";
+import { logoutUser } from "../utils/auth";
 
-// ======================================
-// TEST DATA
-// ======================================
+vi.mock("../utils/auth", async importOriginal => ({
+  ...await importOriginal(), logoutUser: vi.fn(),
+}));
 
-const testUser = {
-  id: "user-123",
-  name: "Test User",
-  email: "test@example.com",
+const account = { id: "user-123", name: "Test User", email: "test@example.com" };
+const marker = "test-session-marker";
+const report = {
+  education: "Computer Science", technicalSkills: ["Python", "Machine Learning"],
+  experience: "Internship experience", problemSolving: "Intermediate", careerInterest: "Data Science & AI",
+  recommendedCareer: "Data Science & AI", skillMatch: 55,
+  matchedSkills: ["Python", "Machine Learning"], missingSkills: ["Data Science", "SQL"],
+  roadmap: [{ step: 1, title: "Learn Data Science", description: "Practice with data." }, { step: 2, title: "Learn SQL", description: "Practice queries." }],
+  projects: ["Student Performance Analysis"], recommendations: [], completedAt: "2026-01-01T00:00:00.000Z",
 };
+let request;
+let latest;
+let completed;
+function response(status, data) {
+  return { status, ok: status >= 200 && status < 300, json: async () => data };
+}
 
-const testAssessment = {
-  education:
-    "Computer Science",
+beforeEach(() => {
+  vi.clearAllMocks();
+  localStorage.clear();
+  localStorage.setItem("skillPathUser", JSON.stringify(account));
+  localStorage.setItem("skillPathSessionMarker", marker);
+  latest = response(200, { success: true, assessment: report });
+  completed = [1];
+  request = vi.fn(async (url, options) => {
+    const path = new URL(url, window.location.origin).pathname;
+    if (path === "/api/auth/me") return response(200, { success: true, user: account });
+    if (path === "/api/assessments/reports/latest") return latest;
+    if (path.endsWith("/progress") && options?.method === "GET") return response(200, { success: true, reportId: report.completedAt, completedSteps: completed });
+    throw new Error(`Unexpected test request: ${path}`);
+  });
+  vi.stubGlobal("fetch", request);
+});
 
-  technicalSkills: [
-    "Python",
-    "Machine Learning",
-  ],
-
-  experience:
-    "Internship experience",
-
-  problemSolving:
-    "Intermediate",
-
-  careerInterest:
-    "Data & AI",
-
-  goal:
-    "Get my first job",
-};
-
-const testAnalysis = {
-  recommendedCareer:
-    "Data / AI Engineer",
-
-  readinessScore: 78,
-
-  skills: [
-    "Python",
-    "Machine Learning",
-  ],
-
-  strengths: [
-    "Python foundation",
-  ],
-
-  skillGaps: [
-    "SQL",
-    "Cloud Computing",
-  ],
-};
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
 
 describe("Dashboard page", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-
-    localStorage.clear();
-
-    getSavedUser.mockReturnValue(
-      testUser
-    );
-
-    verifyAuthSession.mockResolvedValue({
-      success: true,
-      user: testUser,
-    });
-
-    analyzeCareer.mockReturnValue(
-      testAnalysis
-    );
+  it("shows an empty dashboard only when the server confirms no assessment exists", async () => {
+    latest = response(404, { success: false, message: "No career report found." });
+    render(<Dashboard />);
+    expect(await screen.findByRole("heading", { name: "Discover your career path" })).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: /Start assessment/i }).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  // ======================================
-  // TEST 1: NO ASSESSMENT
-  // ======================================
+  it("displays the server-confirmed career report and restores roadmap progress", async () => {
+    const user = userEvent.setup();
+    render(<Dashboard />);
+    const overview = await screen.findByRole("region", { name: "Career overview" });
+    expect(within(overview).getByRole("heading", { name: "Data Science & AI" })).toBeInTheDocument();
+    expect(within(overview).getByRole("progressbar", { name: "Weighted skill match" })).toHaveAttribute("aria-valuenow", "55");
+    expect(within(overview).getByText("Python")).toBeInTheDocument();
+    expect(within(overview).getByText("SQL")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Privacy & Data" })).toHaveAttribute("href", "/privacy");
+    expect(request).toHaveBeenCalledWith(expect.stringMatching(/\/latest\?accountId=user-123$/), expect.objectContaining({
+      credentials: "include", headers: { "X-SkillPath-Request": "1", "X-SkillPath-Session": marker },
+    }));
+    await user.click(within(overview).getByRole("button", { name: /Open roadmap/i }));
+    expect(await screen.findByRole("progressbar", { name: "Learning progress" })).toHaveAttribute("aria-valuenow", "50");
+    expect(screen.getByRole("checkbox", { name: /Learn Data Science/i })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /Learn SQL/i })).not.toBeChecked();
+  });
 
-  it(
-    "shows the empty dashboard when no assessment exists",
-    async () => {
-      render(<Dashboard />);
+  it("shows a recovery screen rather than an empty account when loading fails", async () => {
+    latest = response(503, { success: false });
+    render(<Dashboard />);
+    expect(await screen.findByRole("heading", { name: "Career report unavailable" })).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(/Unable to load your saved report/i);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Discover your career path" })).not.toBeInTheDocument();
+  });
 
-      expect(
-        await screen.findByRole(
-          "heading",
-          {
-            name:
-              "Your dashboard is waiting.",
-          }
-        )
-      ).toBeInTheDocument();
+  it("calls logout from the normal dashboard", async () => {
+    latest = response(404, { success: false, message: "No career report found." });
+    const user = userEvent.setup();
+    render(<Dashboard />);
+    await user.click(await screen.findByRole("button", { name: /Log out/i }));
+    expect(logoutUser).toHaveBeenCalledTimes(1);
+  });
 
-      expect(
-        screen.getByText(
-          /Complete your SkillPath assessment first/i
-        )
-      ).toBeInTheDocument();
-
-      expect(
-        screen.getByRole(
-          "button",
-          {
-            name:
-              /Start Assessment/i,
-          }
-        )
-      ).toBeInTheDocument();
-
-      expect(
-        analyzeCareer
-      ).not.toHaveBeenCalled();
-
-      expect(
-        verifyAuthSession
-      ).toHaveBeenCalledTimes(1);
-    }
-  );
-
-  // ======================================
-  // TEST 2: DASHBOARD DATA
-  // ======================================
-
-  it(
-    "displays career analysis and roadmap progress",
-    async () => {
-      localStorage.setItem(
-        "skillPathAssessment",
-        JSON.stringify(
-          testAssessment
-        )
-      );
-
-      localStorage.setItem(
-        "skillPathRoadmapProgress",
-        JSON.stringify([
-          "Data / AI Engineer-0-0",
-          "Data / AI Engineer-0-1",
-        ])
-      );
-
-      render(<Dashboard />);
-
-      await waitFor(() => {
-        expect(
-          screen.getByText(
-            "YOUR CAREER DASHBOARD"
-          )
-        ).toBeInTheDocument();
-      });
-
-      // ======================================
-      // USER
-      // ======================================
-
-      expect(
-        screen.getByText(
-          "Test User"
-        )
-      ).toBeInTheDocument();
-
-      // ======================================
-      // CAREER
-      // ======================================
-
-      expect(
-        screen.getByText(
-          "Data / AI Engineer"
-        )
-      ).toBeInTheDocument();
-
-      // ======================================
-      // READINESS
-      // ======================================
-
-      expect(
-        screen.getByRole(
-          "heading",
-          {
-            name: "78%",
-          }
-        )
-      ).toBeInTheDocument();
-
-      // ======================================
-      // ROADMAP PROGRESS
-      //
-      // 2 / 16 = 12.5%
-      // Rounded by Dashboard = 13%
-      // ======================================
-
-      expect(
-        screen.getByRole(
-          "heading",
-          {
-            name: "13%",
-          }
-        )
-      ).toBeInTheDocument();
-
-      expect(
-        screen.getByText(
-          /2 of 16 roadmap skills completed/i
-        )
-      ).toBeInTheDocument();
-
-      // ======================================
-      // SKILLS
-      // ======================================
-
-      expect(
-        screen.getByText(
-          "2 selected"
-        )
-      ).toBeInTheDocument();
-
-      expect(
-        screen.getByText(
-          "2 / 16"
-        )
-      ).toBeInTheDocument();
-
-      // ======================================
-      // CAREER DETAILS
-      // ======================================
-
-      expect(
-        screen.getByText(
-          "Get my first job"
-        )
-      ).toBeInTheDocument();
-
-      expect(
-        screen.getByText(
-          "Intermediate"
-        )
-      ).toBeInTheDocument();
-
-      // ======================================
-      // NEXT ACTION
-      // ======================================
-
-      expect(
-        screen.getByRole(
-          "heading",
-          {
-            name: "SQL",
-          }
-        )
-      ).toBeInTheDocument();
-
-      // ======================================
-      // QUICK ACTIONS
-      // ======================================
-
-      expect(
-        screen.getByRole(
-          "button",
-          {
-            name:
-              /View Career Analysis/i,
-          }
-        )
-      ).toBeInTheDocument();
-
-      expect(
-        screen.getByRole(
-          "button",
-          {
-            name:
-              /Continue My Roadmap/i,
-          }
-        )
-      ).toBeInTheDocument();
-
-      expect(
-        analyzeCareer
-      ).toHaveBeenCalledWith(
-        testAssessment
-      );
-    }
-  );
-
-  // ======================================
-  // TEST 3: ANALYSIS FAILURE
-  // ======================================
-
-  it(
-    "shows a recovery screen when career analysis fails",
-    async () => {
-      localStorage.setItem(
-        "skillPathAssessment",
-        JSON.stringify(
-          testAssessment
-        )
-      );
-
-      analyzeCareer.mockReturnValue(
-        null
-      );
-
-      render(<Dashboard />);
-
-      expect(
-        await screen.findByRole(
-          "heading",
-          {
-            name:
-              "We couldn't build your dashboard.",
-          }
-        )
-      ).toBeInTheDocument();
-
-      expect(
-        screen.getByRole(
-          "button",
-          {
-            name:
-              "Retake Assessment",
-          }
-        )
-      ).toBeInTheDocument();
-
-      expect(
-        analyzeCareer
-      ).toHaveBeenCalledWith(
-        testAssessment
-      );
-    }
-  );
-
-  // ======================================
-  // TEST 4: LOGOUT
-  // ======================================
-
-  it(
-    "calls logout when the user clicks Log Out",
-    async () => {
-      const user =
-        userEvent.setup();
-
-      localStorage.setItem(
-        "skillPathAssessment",
-        JSON.stringify(
-          testAssessment
-        )
-      );
-
-      render(<Dashboard />);
-
-      const logoutButton =
-        await screen.findByRole(
-          "button",
-          {
-            name:
-              /Log Out/i,
-          }
-        );
-
-      await user.click(
-        logoutButton
-      );
-
-      expect(
-        logoutUser
-      ).toHaveBeenCalledTimes(1);
-    }
-  );
+  it("retains unconfirmed browser data without presenting it as a verified report", async () => {
+    latest = response(404, { success: false, message: "No career report found." });
+    const key = `skillPathAssessment:${account.id}`;
+    localStorage.setItem(key, JSON.stringify({ ...report, recommendedCareer: "Unconfirmed career" }));
+    render(<Dashboard />);
+    expect(await screen.findByText(/This dashboard shows only server-saved reports/i)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Discover your career path" })).toBeInTheDocument();
+    expect(screen.queryByText("Unconfirmed career")).not.toBeInTheDocument();
+    expect(localStorage.getItem(key)).not.toBeNull();
+  });
 });

@@ -1,6 +1,6 @@
 import {
   clearAuthSession,
-  getAuthToken,
+  getSessionMarker,
 } from "./auth";
 
 const API_BASE_URL =
@@ -62,7 +62,7 @@ function getLocalRoadmapProgress() {
 ====================================== */
 
 async function uploadRoadmapProgress(
-  token,
+  marker,
   completedItems
 ) {
   const response = await fetch(
@@ -70,12 +70,12 @@ async function uploadRoadmapProgress(
     {
       method: "PUT",
 
-      headers: {
+      credentials: "include",
+      headers: { "X-SkillPath-Request": "1",
         "Content-Type":
           "application/json",
 
-        Authorization:
-          `Bearer ${token}`,
+        "X-SkillPath-Session": marker,
       },
 
       body: JSON.stringify({
@@ -141,10 +141,10 @@ async function uploadRoadmapProgress(
 ====================================== */
 
 export async function loadUserRoadmapProgress() {
-  const token =
-    getAuthToken();
+  const marker =
+    getSessionMarker();
 
-  if (!token) {
+  if (!marker) {
     return {
       success: false,
       reason: "not-authenticated",
@@ -169,7 +169,7 @@ export async function loadUserRoadmapProgress() {
     try {
       const result =
         await uploadRoadmapProgress(
-          token,
+          marker,
           localProgress
         );
 
@@ -214,9 +214,9 @@ export async function loadUserRoadmapProgress() {
       {
         method: "GET",
 
-        headers: {
-          Authorization:
-            `Bearer ${token}`,
+        credentials: "include",
+        headers: { "X-SkillPath-Request": "1",
+          "X-SkillPath-Session": marker,
         },
       }
     );
@@ -275,7 +275,7 @@ export async function loadUserRoadmapProgress() {
       try {
         const migrated =
           await uploadRoadmapProgress(
-            token,
+            marker,
             localProgress
           );
 

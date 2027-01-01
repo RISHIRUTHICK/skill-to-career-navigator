@@ -22,7 +22,7 @@ import "../App.css";
 
 import {
   clearAuthSession,
-  getAuthToken,
+  getSessionMarker,
 } from "../utils/auth";
 
 const API_BASE_URL =
@@ -557,10 +557,10 @@ function Roadmap() {
         // CHECK LOGIN
         // ------------------------------
 
-        const token =
-          getAuthToken();
+        const marker =
+          getSessionMarker();
 
-        if (!token) {
+        if (!marker) {
           if (isActive) {
             setLoading(false);
           }
@@ -598,12 +598,12 @@ function Roadmap() {
                   method:
                     "PUT",
 
-                  headers: {
+                  credentials: "include",
+                  headers: { "X-SkillPath-Request": "1",
                     "Content-Type":
                       "application/json",
 
-                    Authorization:
-                      `Bearer ${token}`,
+                    "X-SkillPath-Session": marker,
                   },
 
                   body:
@@ -725,9 +725,9 @@ function Roadmap() {
                 method:
                   "GET",
 
-                headers: {
-                  Authorization:
-                    `Bearer ${token}`,
+                credentials: "include",
+                headers: { "X-SkillPath-Request": "1",
+                  "X-SkillPath-Session": marker,
                 },
               }
             );
@@ -803,12 +803,12 @@ function Roadmap() {
                     method:
                       "PUT",
 
-                    headers: {
+                    credentials: "include",
+                    headers: { "X-SkillPath-Request": "1",
                       "Content-Type":
                         "application/json",
 
-                      Authorization:
-                        `Bearer ${token}`,
+                      "X-SkillPath-Session": marker,
                     },
 
                     body:
@@ -1020,10 +1020,10 @@ function Roadmap() {
           );
         }
 
-        const token =
-          getAuthToken();
+        const marker =
+          getSessionMarker();
 
-        if (!token) {
+        if (!marker) {
           localStorage.setItem(
             "skillPathRoadmapSyncPending",
             "true"
@@ -1048,12 +1048,12 @@ function Roadmap() {
                 method:
                   "PUT",
 
-                headers: {
+                credentials: "include",
+                headers: { "X-SkillPath-Request": "1",
                   "Content-Type":
                     "application/json",
 
-                  Authorization:
-                    `Bearer ${token}`,
+                  "X-SkillPath-Session": marker,
                 },
 
                 body:

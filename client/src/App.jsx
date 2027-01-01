@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 
 import {
   ArrowRight,
@@ -12,51 +12,19 @@ import {
 
 import "./App.css";
 
-import Assessment from "./Pages/Assessment";
-import Dashboard from "./Pages/Dashboard";
-import Login from "./Pages/Login";
-import Profile from "./Pages/Profile";
-import Register from "./Pages/Register";
-import Results from "./Pages/Results";
-import Roadmap from "./Pages/Roadmap";
 import ProtectedRoute from "./components/ProtectedRoute";
 
 import {
   syncPendingAssessment,
 } from "./utils/syncAssessment";
 
-/* ======================================
-   CHECK SAVED ASSESSMENT
-====================================== */
-
-function hasValidAssessment() {
-  try {
-    const savedData =
-      localStorage.getItem(
-        "skillPathAssessment"
-      );
-
-    if (!savedData) {
-      return false;
-    }
-
-    const parsedData =
-      JSON.parse(savedData);
-
-    return Boolean(
-      parsedData &&
-        typeof parsedData ===
-          "object"
-    );
-  } catch (error) {
-    console.error(
-      "Unable to check saved assessment:",
-      error
-    );
-
-    return false;
-  }
-}
+const Assessment = lazy(() => import("./Pages/Assessment"));
+const Dashboard = lazy(() => import("./Pages/Dashboard"));
+const AssessmentHistory = lazy(() => import("./Pages/AssessmentHistory.jsx"));
+const Login = lazy(() => import("./Pages/Login"));
+const Profile = lazy(() => import("./Pages/Profile"));
+const Register = lazy(() => import("./Pages/Register"));
+const Privacy = lazy(() => import("./Pages/Privacy.jsx"));
 
 /* ======================================
    CHECK LOGIN SESSION
@@ -64,9 +32,9 @@ function hasValidAssessment() {
 
 function hasValidAuthSession() {
   try {
-    const token =
+    const marker =
       localStorage.getItem(
-        "skillPathAuthToken"
+        "skillPathSessionMarker"
       );
 
     const savedUser =
@@ -75,7 +43,7 @@ function hasValidAuthSession() {
       );
 
     if (
-      !token ||
+      !marker ||
       !savedUser
     ) {
       return false;
@@ -105,20 +73,11 @@ function hasValidAuthSession() {
 ====================================== */
 
 function LandingPage() {
-  const hasAssessment =
-    hasValidAssessment();
-
   const isLoggedIn =
     hasValidAuthSession();
 
-  const hasDashboardAccess =
-    isLoggedIn &&
-    hasAssessment;
-
-  const goToAssessment = () => {
-    window.location.href =
-      "/assessment";
-  };
+  // The landing page is public. Do not inspect stored assessment data.
+  const hasDashboardAccess = isLoggedIn;
 
   const goToDashboard = () => {
     window.location.href =
@@ -142,12 +101,7 @@ function LandingPage() {
         return;
       }
 
-      if (hasAssessment) {
-        goToDashboard();
-        return;
-      }
-
-      goToAssessment();
+      goToDashboard();
     };
 
   return (
@@ -220,9 +174,7 @@ function LandingPage() {
         >
           {!isLoggedIn
             ? "Create Account"
-            : hasAssessment
-            ? "My Dashboard"
-            : "Get Started"}
+            : "My Dashboard"}
 
           <ArrowRight
             size={17}
@@ -279,9 +231,7 @@ function LandingPage() {
               >
                 {!isLoggedIn
                   ? "Create My Account"
-                  : hasAssessment
-                  ? "Open My Dashboard"
-                  : "Discover My Career"}
+                  : "Open My Dashboard"}
 
                 <ArrowRight
                   size={19}
@@ -289,182 +239,118 @@ function LandingPage() {
               </button>
 
               <a
-                href="#features"
-                className="secondary-button"
-              >
-                Explore Careers
-              </a>
-
+  href="#features"
+  className="secondary-button"
+  style={{
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    textAlign: "center",
+    lineHeight: 1.4,
+  }}
+>
+  Explore Careers
+</a>
             </div>
 
           </div>
 
           {/* ================= CAREER CARD ================= */}
 
-          <div className="career-preview">
 
-            <div className="career-header">
+<div className="hero-visual">
+  <div className="visual-glow" aria-hidden="true" />
 
-              <div>
+  <div className="career-card">
+    <div className="card-header">
+      <div>
+        <span className="small-label">
+          ILLUSTRATIVE CAREER PREVIEW
+        </span>
 
-                <span className="eyebrow">
-                  YOUR CAREER PATH
-                </span>
+        <h3>Software Engineer</h3>
+      </div>
 
-                <h2>
-                  Software Engineer
-                </h2>
+      <div className="target-icon">
+        <Target size={22} aria-hidden="true" />
+      </div>
+    </div>
 
-              </div>
+    <div className="readiness">
+      <div className="readiness-top">
+        <span>Example skill match</span>
+        <strong>74%</strong>
+      </div>
 
-              <div className="target-icon">
+      <div
+        className="progress-bar"
+        role="progressbar"
+        aria-label="Illustrative skill match"
+        aria-valuenow={74}
+        aria-valuemin={0}
+        aria-valuemax={100}
+      >
+        <div className="progress-fill" />
+      </div>
+    </div>
 
-                <Target
-                  size={22}
-                />
+    <div className="skill-list">
+      <div className="skill-item">
+        <div className="skill-icon">
+          <Brain size={21} aria-hidden="true" />
+        </div>
 
-              </div>
+        <div className="skill-info">
+          <strong>Technical Skills</strong>
+          <span>Strong foundation</span>
+        </div>
 
-            </div>
+        <span className="skill-score">82%</span>
+      </div>
 
-            <div className="readiness">
+      <div className="skill-item">
+        <div className="skill-icon">
+          <Briefcase size={21} aria-hidden="true" />
+        </div>
 
-              <div className="readiness-header">
+        <div className="skill-info">
+          <strong>Projects</strong>
+          <span>Needs improvement</span>
+        </div>
 
-                <span>
-                  Career Readiness
-                </span>
+        <span className="skill-score">65%</span>
+      </div>
 
-                <strong>
-                  74%
-                </strong>
+      <div className="skill-item">
+        <div className="skill-icon">
+          <Target size={21} aria-hidden="true" />
+        </div>
 
-              </div>
+        <div className="skill-info">
+          <strong>Problem Solving</strong>
+          <span>Good progress</span>
+        </div>
 
-              <div className="progress-bar">
+        <span className="skill-score">76%</span>
+      </div>
+    </div>
 
-                <div
-                  className="progress-fill"
-                  style={{
-                    width:
-                      "74%",
-                  }}
-                />
+    <div className="next-step">
+      <div className="next-icon">
+        <ArrowRight size={19} aria-hidden="true" />
+      </div>
 
-              </div>
+      <div>
+        <span>EXAMPLE NEXT STEP</span>
+        <strong>Master React &amp; REST APIs</strong>
+      </div>
+    </div>
 
-            </div>
-
-            <div className="skill-card">
-
-              <div className="skill-icon">
-
-                <Brain
-                  size={21}
-                />
-
-              </div>
-
-              <div className="skill-info">
-
-                <strong>
-                  Technical Skills
-                </strong>
-
-                <span>
-                  Strong foundation
-                </span>
-
-              </div>
-
-              <b>
-                82%
-              </b>
-
-            </div>
-
-            <div className="skill-card">
-
-              <div className="skill-icon">
-
-                <Briefcase
-                  size={21}
-                />
-
-              </div>
-
-              <div className="skill-info">
-
-                <strong>
-                  Projects
-                </strong>
-
-                <span>
-                  Needs improvement
-                </span>
-
-              </div>
-
-              <b>
-                65%
-              </b>
-
-            </div>
-
-            <div className="skill-card">
-
-              <div className="skill-icon">
-
-                <Target
-                  size={21}
-                />
-
-              </div>
-
-              <div className="skill-info">
-
-                <strong>
-                  Problem Solving
-                </strong>
-
-                <span>
-                  Good progress
-                </span>
-
-              </div>
-
-              <b>
-                76%
-              </b>
-
-            </div>
-
-            <div className="next-step">
-
-              <div className="next-step-icon">
-
-                <ArrowRight
-                  size={19}
-                />
-
-              </div>
-
-              <div>
-
-                <span className="eyebrow">
-                  NEXT RECOMMENDED STEP
-                </span>
-
-                <strong>
-                  Master React &amp;
-                  REST APIs
-                </strong>
-
-              </div>
-
-            </div>
-
-          </div>
+    <p className="career-preview-note">
+      Sample scores for demonstration only.
+    </p>
+  </div>
+</div>
 
         </section>
 
@@ -746,9 +632,7 @@ function LandingPage() {
 
               {!isLoggedIn
                 ? "CREATE YOUR SKILLPATH ACCOUNT"
-                : hasAssessment
-                ? "CONTINUE YOUR JOURNEY"
-                : "READY TO START?"}
+                : "CONTINUE YOUR JOURNEY"}
 
             </span>
 
@@ -756,17 +640,13 @@ function LandingPage() {
 
               {!isLoggedIn
                 ? "Save and continue your"
-                : hasAssessment
-                ? "Continue building your"
-                : "Discover where your"}
+                : "Continue building your"}
 
               <span>
 
                 {!isLoggedIn
                   ? " career journey."
-                  : hasAssessment
-                  ? " career path."
-                  : " skills can take you."}
+                  : " career path."}
 
               </span>
 
@@ -776,9 +656,7 @@ function LandingPage() {
 
               {!isLoggedIn
                 ? "Create an account to keep your career assessment, roadmap, and recommendations connected to you."
-                : hasAssessment
-                ? "Return to your dashboard to track your career readiness and roadmap progress."
-                : "Take a short assessment and get your personalized career direction."}
+                : "Return to your dashboard to review your career report or start an assessment."}
 
             </p>
 
@@ -792,9 +670,7 @@ function LandingPage() {
 
               {!isLoggedIn
                 ? "Create Account"
-                : hasAssessment
-                ? "Go to Dashboard"
-                : "Start My Assessment"}
+                : "Go to Dashboard"}
 
               <ArrowRight
                 size={19}
@@ -838,6 +714,7 @@ function LandingPage() {
         </div>
 
         <div className="footer-links">
+          <a href="/privacy">Privacy &amp; data</a>
 
           <a href="#features">
             Features
@@ -893,7 +770,7 @@ function LandingPage() {
    APP ROUTING + AUTOMATIC SYNC
 ====================================== */
 
-function App() {
+function AppRoutes() {
   useEffect(() => {
     const attemptPendingSync =
       async () => {
@@ -971,6 +848,8 @@ function App() {
   // PUBLIC AUTH ROUTES
   // ======================================
 
+  if (currentPath === "/privacy") return <Privacy />;
+
   if (
     currentPath ===
     "/register"
@@ -1013,7 +892,7 @@ function App() {
     return (
       <ProtectedRoute>
 
-        <Results />
+        <LegacyDashboardRedirect />
 
       </ProtectedRoute>
     );
@@ -1026,7 +905,7 @@ function App() {
     return (
       <ProtectedRoute>
 
-        <Roadmap />
+        <LegacyDashboardRedirect />
 
       </ProtectedRoute>
     );
@@ -1041,6 +920,13 @@ function App() {
 
         <Dashboard />
 
+      </ProtectedRoute>
+    );
+  }
+  if (currentPath === "/history") {
+    return (
+      <ProtectedRoute>
+        <AssessmentHistory />
       </ProtectedRoute>
     );
   }
@@ -1059,6 +945,15 @@ function App() {
   return (
     <LandingPage />
   );
+}
+
+function LegacyDashboardRedirect() {
+  useEffect(() => { window.location.replace("/dashboard"); }, []);
+  return <p role="status">Opening your account dashboard…</p>;
+}
+
+function App() {
+  return <Suspense fallback={<div className="dashboard-page"><p role="status">Loading SkillPath…</p></div>}><AppRoutes /></Suspense>;
 }
 
 export default App;

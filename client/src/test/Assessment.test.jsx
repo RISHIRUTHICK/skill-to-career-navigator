@@ -112,18 +112,15 @@ describe("Assessment page", () => {
         )
       ).toBeInTheDocument();
 
-      const technicalSkillHeadings =
-        screen.getAllByRole(
-          "heading",
-          {
-            name:
-              "Which technical skills do you have?",
-          }
-        );
-
-      expect(
-        technicalSkillHeadings
-      ).toHaveLength(2);
+      expect(screen.getByRole("heading", {
+        level: 1,
+        name: "Which technical skills do you have?",
+      })).toBeInTheDocument();
+      expect(screen.getByRole("heading", {
+        level: 2,
+        name: "Select your technical skills",
+      })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Python" })).toBeInTheDocument();
     }
   );
 

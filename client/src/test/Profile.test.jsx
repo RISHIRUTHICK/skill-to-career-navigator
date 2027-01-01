@@ -1,463 +1,125 @@
-import {
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
-
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
-import {
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
-
-// ======================================
-// MOCK AUTH
-// ======================================
-
-vi.mock(
-  "../utils/auth",
-  () => ({
-    clearAuthSession: vi.fn(),
-    getAuthToken: vi.fn(),
-    getSavedUser: vi.fn(),
-    logoutUser: vi.fn(),
-  })
-);
-
-// ======================================
-// MOCK CAREER ANALYSIS
-// ======================================
-
-vi.mock(
-  "../utils/careerAnalysis",
-  () => ({
-    analyzeCareer: vi.fn(),
-  })
-);
-
-import {
-  getAuthToken,
-  getSavedUser,
-} from "../utils/auth";
-
-import {
-  analyzeCareer,
-} from "../utils/careerAnalysis";
-
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Profile from "../Pages/Profile";
 
-const testUser = {
-  id: "user-123",
-  name: "Test User",
-  email: "test@example.com",
+const account = { id: "user-123", name: "Test User", email: "test@example.com" };
+const marker = "test-session-marker";
+const report = {
+  recommendedCareer: "Data Science & AI", skillMatch: 55, careerInterest: "Data Science & AI",
+  roadmap: [{ step: 1, title: "Learn Data Science" }, { step: 2, title: "Learn SQL" }],
 };
+let request;
+let history;
+let originalScrollIntoView;
+function response(status, data) {
+  return { status, ok: status >= 200 && status < 300, json: async () => data };
+}
+function mutations() {
+  return request.mock.calls.filter(([, options]) => /^(POST|PUT|PATCH|DELETE)$/i.test(options?.method || ""));
+}
+async function openProfile() {
+  render(<Profile />);
+  expect(await screen.findByRole("heading", { name: "Data Science & AI" })).toBeInTheDocument();
+}
 
-const testAssessment = {
-  education: "Computer Science",
+beforeEach(() => {
+  localStorage.clear();
+  localStorage.setItem("skillPathSessionMarker", marker);
+  localStorage.setItem("skillPathUser", JSON.stringify(account));
+  // JSDOM does not implement scrollIntoView on every version.
+  vi.stubGlobal("fetch", vi.fn());
+  request = globalThis.fetch;
+  history = response(200, { success: true, reports: [{ report, completedSteps: [1] }] });
+  request.mockImplementation(async (url, options) => {
+    const path = new URL(url, window.location.origin).pathname;
+    if (path === "/api/assessments/reports/history") return history;
+    if (path === "/api/auth/profile" && options?.method === "PUT") {
+      return response(200, { success: true, user: { ...account, name: "Updated User" } });
+    }
+    throw new Error(`Unexpected test request: ${path}`);
+  });
+  originalScrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+  Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, writable: true, value: vi.fn() });
+});
 
-  technicalSkills: [
-    "Python",
-    "Machine Learning",
-  ],
-
-  experience:
-    "Internship experience",
-
-  problemSolving:
-    "Intermediate",
-
-  careerInterest:
-    "Data & AI",
-
-  goal:
-    "Get my first job",
-};
-
-const testAnalysis = {
-  recommendedCareer:
-    "Data / AI Engineer",
-
-  readinessScore: 74,
-
-  skills: [
-    "Python",
-    "Machine Learning",
-  ],
-
-  strengths: [
-    "Programming foundation",
-  ],
-
-  skillGaps: [
-    "SQL",
-  ],
-};
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  if (originalScrollIntoView) Object.defineProperty(Element.prototype, "scrollIntoView", originalScrollIntoView);
+  else delete Element.prototype.scrollIntoView;
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
 
 describe("Profile page", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-
-    localStorage.clear();
-
-    getSavedUser.mockReturnValue(
-      testUser
-    );
-
-    getAuthToken.mockReturnValue(
-      "test-token"
-    );
-
-    analyzeCareer.mockReturnValue(
-      testAnalysis
-    );
-
-    globalThis.fetch =
-  vi.fn();
-
-    Element.prototype.scrollIntoView =
-      vi.fn();
-
-    localStorage.setItem(
-      "skillPathAssessment",
-      JSON.stringify(
-        testAssessment
-      )
-    );
-
-    localStorage.setItem(
-      "skillPathRoadmapProgress",
-      JSON.stringify([
-        "Data / AI Engineer-0-0",
-        "Data / AI Engineer-0-1",
-      ])
-    );
+  it("renders user information, server-confirmed career and roadmap progress", async () => {
+    await openProfile();
+    expect(screen.getByText("YOUR SKILLPATH PROFILE")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Test User", exact: true })).toBeInTheDocument();
+    expect(screen.getByText(account.email)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "55%" })).toBeInTheDocument();
+    expect(screen.getByText("50%")).toBeInTheDocument();
+    expect(screen.getByText("1 / 2")).toBeInTheDocument();
+    expect(request).toHaveBeenCalledWith(expect.stringMatching(/\/reports\/history\?accountId=user-123$/), expect.objectContaining({
+      credentials: "include", headers: { "X-SkillPath-Request": "1", "X-SkillPath-Session": marker },
+    }));
   });
 
-  // ======================================
-  // TEST 1: PROFILE DATA
-  // ======================================
+  it("updates the user's profile name using one authenticated mutation", async () => {
+    const user = userEvent.setup();
+    await openProfile();
+    await user.click(screen.getByRole("button", { name: /Edit Profile/i }));
+    const input = screen.getByLabelText("Full Name");
+    await user.clear(input);
+    await user.type(input, "Updated User");
+    await user.click(screen.getByRole("button", { name: /Save Changes/i }));
+    expect(await screen.findByText("Profile updated successfully.")).toBeInTheDocument();
+    expect(mutations()).toHaveLength(1);
+    expect(request).toHaveBeenCalledWith(expect.stringMatching(/\/api\/auth\/profile$/), expect.objectContaining({
+      method: "PUT", credentials: "include", body: JSON.stringify({ name: "Updated User" }),
+      headers: { "Content-Type": "application/json", "X-SkillPath-Request": "1", "X-SkillPath-Session": marker },
+    }));
+    expect(JSON.parse(localStorage.getItem("skillPathUser"))).toEqual({ ...account, name: "Updated User" });
+  });
 
-  it(
-    "renders user and career information",
-    () => {
-      render(<Profile />);
+  it("rejects mismatched new passwords without sending a mutation", async () => {
+    const user = userEvent.setup();
+    await openProfile();
+    await user.click(screen.getAllByRole("button", { name: "Change Password" })[0]);
+    await user.type(screen.getByLabelText("Current Password"), "oldpassword");
+    await user.type(screen.getByLabelText("New Password"), "newpassword123");
+    await user.type(screen.getByLabelText("Confirm New Password"), "different123");
+    const save = screen.getByRole("button", { name: "Save Password" });
+    expect(save).toBeEnabled();
+    await user.click(save);
+    expect(screen.getByText("New password and confirm password do not match.")).toBeInTheDocument();
+    expect(mutations()).toHaveLength(0);
+  });
 
-      expect(
-        screen.getByText(
-          "YOUR SKILLPATH PROFILE"
-        )
-      ).toBeInTheDocument();
+  it("requires exact DELETE confirmation before enabling account deletion", async () => {
+    const user = userEvent.setup();
+    await openProfile();
+    await user.click(screen.getByRole("button", { name: "Delete Account" }));
+    const button = screen.getByRole("button", { name: "Delete Permanently" });
+    expect(button).toBeDisabled();
+    await user.type(screen.getByLabelText("Current Password"), "password123");
+    const confirmation = screen.getByLabelText("Type DELETE to confirm");
+    await user.type(confirmation, "WRONG");
+    expect(button).toBeDisabled();
+    await user.clear(confirmation);
+    await user.type(confirmation, "DELETE");
+    expect(button).toBeEnabled();
+    expect(mutations()).toHaveLength(0);
+  });
 
-      expect(
-        screen.getAllByText(
-          "Test User"
-        ).length
-      ).toBeGreaterThan(0);
-
-      expect(
-        screen.getByText(
-          "test@example.com"
-        )
-      ).toBeInTheDocument();
-
-      expect(
-        screen.getByText(
-          "Data / AI Engineer"
-        )
-      ).toBeInTheDocument();
-
-      expect(
-        screen.getByRole(
-          "heading",
-          {
-            name: "74%",
-          }
-        )
-      ).toBeInTheDocument();
-
-      expect(
-        screen.getByText(
-          "13%"
-        )
-      ).toBeInTheDocument();
-
-      expect(
-        screen.getByText(
-          "2 / 16"
-        )
-      ).toBeInTheDocument();
-
-      expect(
-        screen.getByText(
-          "Get my first job"
-        )
-      ).toBeInTheDocument();
-
-      expect(
-        analyzeCareer
-      ).toHaveBeenCalledWith(
-        testAssessment
-      );
-    }
-  );
-
-  // ======================================
-  // TEST 2: EDIT PROFILE
-  // ======================================
-
-  it(
-    "updates the user's profile name",
-    async () => {
-      const userEventInstance =
-        userEvent.setup();
-
-      const updatedUser = {
-        ...testUser,
-        name: "Updated User",
-      };
-
-      fetch.mockResolvedValue({
-        ok: true,
-        status: 200,
-
-        json:
-          vi.fn().mockResolvedValue({
-            success: true,
-            user: updatedUser,
-          }),
-      });
-
-      render(<Profile />);
-
-      await userEventInstance.click(
-        screen.getByRole(
-          "button",
-          {
-            name: /Edit Profile/i,
-          }
-        )
-      );
-
-      const nameInput =
-        screen.getByLabelText(
-          "Full Name"
-        );
-
-      await userEventInstance.clear(
-        nameInput
-      );
-
-      await userEventInstance.type(
-        nameInput,
-        "Updated User"
-      );
-
-      await userEventInstance.click(
-        screen.getByRole(
-          "button",
-          {
-            name:
-              /Save Changes/i,
-          }
-        )
-      );
-
-      await waitFor(() => {
-        expect(
-          fetch
-        ).toHaveBeenCalledTimes(
-          1
-        );
-      });
-
-      expect(
-        fetch
-      ).toHaveBeenCalledWith(
-        expect.stringContaining(
-          "/api/auth/profile"
-        ),
-        expect.objectContaining({
-          method: "PUT",
-
-          headers:
-            expect.objectContaining({
-              Authorization:
-                "Bearer test-token",
-            }),
-        })
-      );
-
-      expect(
-        screen.getByText(
-          "Profile updated successfully."
-        )
-      ).toBeInTheDocument();
-
-      expect(
-        JSON.parse(
-          localStorage.getItem(
-            "skillPathUser"
-          )
-        )
-      ).toEqual(
-        updatedUser
-      );
-    }
-  );
-
-  // ======================================
-  // TEST 3: PASSWORD VALIDATION
-  // ======================================
-
-  it(
-    "shows an error when new passwords do not match",
-    async () => {
-      const userEventInstance =
-        userEvent.setup();
-
-      render(<Profile />);
-
-      const passwordButtons =
-        screen.getAllByRole(
-          "button",
-          {
-            name:
-              "Change Password",
-          }
-        );
-
-      await userEventInstance.click(
-        passwordButtons[0]
-      );
-
-      await userEventInstance.type(
-        screen.getByLabelText(
-          "Current Password"
-        ),
-        "oldpassword"
-      );
-
-      await userEventInstance.type(
-        screen.getByLabelText(
-          "New Password"
-        ),
-        "newpassword123"
-      );
-
-      await userEventInstance.type(
-        screen.getByLabelText(
-          "Confirm New Password"
-        ),
-        "different123"
-      );
-
-      const savePasswordButton =
-        screen.getByRole(
-          "button",
-          {
-            name:
-              "Save Password",
-          }
-        );
-
-      expect(
-        savePasswordButton
-      ).toBeEnabled();
-
-      await userEventInstance.click(
-        savePasswordButton
-      );
-
-      expect(
-        screen.getByText(
-          "New password and confirm password do not match."
-        )
-      ).toBeInTheDocument();
-
-      expect(
-        fetch
-      ).not.toHaveBeenCalled();
-    }
-  );
-
-  // ======================================
-  // TEST 4: DELETE ACCOUNT SAFEGUARD
-  // ======================================
-
-  it(
-    "requires DELETE confirmation before enabling permanent deletion",
-    async () => {
-      const userEventInstance =
-        userEvent.setup();
-
-      render(<Profile />);
-
-      await userEventInstance.click(
-        screen.getByRole(
-          "button",
-          {
-            name:
-              "Delete Account",
-          }
-        )
-      );
-
-      const deleteButton =
-        screen.getByRole(
-          "button",
-          {
-            name:
-              "Delete Permanently",
-          }
-        );
-
-      expect(
-        deleteButton
-      ).toBeDisabled();
-
-      await userEventInstance.type(
-        screen.getByLabelText(
-          "Current Password"
-        ),
-        "password123"
-      );
-
-      await userEventInstance.type(
-        screen.getByLabelText(
-          "Type DELETE to confirm"
-        ),
-        "WRONG"
-      );
-
-      expect(
-        deleteButton
-      ).toBeDisabled();
-
-      const confirmationInput =
-        screen.getByLabelText(
-          "Type DELETE to confirm"
-        );
-
-      await userEventInstance.clear(
-        confirmationInput
-      );
-
-      await userEventInstance.type(
-        confirmationInput,
-        "DELETE"
-      );
-
-      expect(
-        deleteButton
-      ).toBeEnabled();
-
-      expect(
-        fetch
-      ).not.toHaveBeenCalled();
-    }
-  );
+  it("does not treat a failed server history request as a completed assessment", async () => {
+    history = response(503, { success: false });
+    localStorage.setItem(`skillPathAssessment:${account.id}`, JSON.stringify(report));
+    render(<Profile />);
+    expect(await screen.findByRole("heading", { name: "Unavailable" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Data Science & AI" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "55%" })).not.toBeInTheDocument();
+    expect(mutations()).toHaveLength(0);
+  });
 });

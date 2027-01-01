@@ -1,290 +1,47 @@
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  describe,
-  expect,
-  it,
-} from "vitest";
+import { describe, expect, it } from 'vitest';
+import bcrypt from 'bcryptjs';
+import { setupSuite, User, PASSWORD, ORIGIN } from './sessionTestHelpers.mjs';
+const { api, raw } = setupSuite();
+const details = { name: '  Test User  ', email: ' TEST@EXAMPLE.COM ', password: PASSWORD };
+const register = (body = details) => api('post', '/api/auth/register').send(body);
 
-import request from "supertest";
-import mongoose from "mongoose";
-import bcrypt from "bcryptjs";
-
-import {
-  MongoMemoryServer,
-} from "mongodb-memory-server";
-
-import app from "../app.js";
-
-import User from "../models/User.js";
-
-let mongoServer;
-
-// ======================================
-// TEMPORARY TEST DATABASE
-// ======================================
-
-beforeAll(
-  async () => {
-    mongoServer =
-      await MongoMemoryServer.create();
-
-    const mongoUri =
-      mongoServer.getUri();
-
-    await mongoose.connect(
-      mongoUri
-    );
-  },
-  300000
-);
-
-// ======================================
-// CLEAN DATABASE AFTER EACH TEST
-// ======================================
-
-afterEach(
-  async () => {
-    await User.deleteMany({});
-  }
-);
-
-// ======================================
-// CLOSE TEST DATABASE
-// ======================================
-
-afterAll(
-  async () => {
-    await mongoose.disconnect();
-
-    if (mongoServer) {
-      await mongoServer.stop();
-    }
-  },
-  30000
-);
-
-describe(
-  "Register API",
-  () => {
-    // ======================================
-    // TEST 1: CREATE ACCOUNT
-    // ======================================
-
-    it(
-      "creates a new user successfully",
-      async () => {
-        const response =
-          await request(app)
-            .post(
-              "/api/auth/register"
-            )
-            .send({
-              name:
-                "Test User",
-
-              email:
-                "TEST@EXAMPLE.COM",
-
-              password:
-                "password123",
-            });
-
-        expect(
-          response.status
-        ).toBe(201);
-
-        expect(
-          response.body.success
-        ).toBe(true);
-
-        expect(
-          response.body.message
-        ).toBe(
-          "Account created successfully."
-        );
-
-        expect(
-          response.body.user.name
-        ).toBe(
-          "Test User"
-        );
-
-        expect(
-          response.body.user.email
-        ).toBe(
-          "test@example.com"
-        );
-
-        expect(
-          response.body.user.id
-        ).toBeDefined();
-
-        // Password must never be returned
-        expect(
-          response.body.user
-            .passwordHash
-        ).toBeUndefined();
-
-        // ======================================
-        // VERIFY DATABASE USER
-        // ======================================
-
-        const savedUser =
-          await User.findOne({
-            email:
-              "test@example.com",
-          }).select(
-            "+passwordHash"
-          );
-
-        expect(
-          savedUser
-        ).not.toBeNull();
-
-        expect(
-          savedUser.passwordHash
-        ).not.toBe(
-          "password123"
-        );
-
-        const passwordMatches =
-          await bcrypt.compare(
-            "password123",
-            savedUser.passwordHash
-          );
-
-        expect(
-          passwordMatches
-        ).toBe(true);
-      },
-      30000
-    );
-
-    // ======================================
-    // TEST 2: DUPLICATE EMAIL
-    // ======================================
-
-    it(
-      "rejects duplicate email registration",
-      async () => {
-        const account = {
-          name:
-            "Test User",
-
-          email:
-            "test@example.com",
-
-          password:
-            "password123",
-        };
-
-        const firstResponse =
-          await request(app)
-            .post(
-              "/api/auth/register"
-            )
-            .send(account);
-
-        expect(
-          firstResponse.status
-        ).toBe(201);
-
-        const secondResponse =
-          await request(app)
-            .post(
-              "/api/auth/register"
-            )
-            .send(account);
-
-        expect(
-          secondResponse.status
-        ).toBe(409);
-
-        expect(
-          secondResponse.body
-            .success
-        ).toBe(false);
-
-        expect(
-          secondResponse.body
-            .message
-        ).toBe(
-          "An account with this email already exists."
-        );
-      },
-      30000
-    );
-
-    // ======================================
-    // TEST 3: INVALID EMAIL
-    // ======================================
-
-    it(
-      "rejects an invalid email address",
-      async () => {
-        const response =
-          await request(app)
-            .post(
-              "/api/auth/register"
-            )
-            .send({
-              name:
-                "Test User",
-
-              email:
-                "invalid-email",
-
-              password:
-                "password123",
-            });
-
-        expect(
-          response.status
-        ).toBe(400);
-
-        expect(
-          response.body.message
-        ).toBe(
-          "Please enter a valid email address."
-        );
-      }
-    );
-
-    // ======================================
-    // TEST 4: SHORT PASSWORD
-    // ======================================
-
-    it(
-      "rejects a password shorter than 8 characters",
-      async () => {
-        const response =
-          await request(app)
-            .post(
-              "/api/auth/register"
-            )
-            .send({
-              name:
-                "Test User",
-
-              email:
-                "test@example.com",
-
-              password:
-                "1234567",
-            });
-
-        expect(
-          response.status
-        ).toBe(400);
-
-        expect(
-          response.body.message
-        ).toBe(
-          "Password must contain at least 8 characters."
-        );
-      }
-    );
-  }
-);
+describe('Register API', () => {
+  it('creates a new user successfully', async () => {
+    const r = await register();
+    expect(r.status).toBe(201);
+    expect(r.body).toMatchObject({ success: true, message: 'Account created successfully.', user: { name: 'Test User', email: 'test@example.com' } });
+    expect(r.body.user.id).toBeDefined();
+    expect(r.body.user.passwordHash).toBeUndefined();
+    const saved = await User.findById(r.body.user.id).select('+passwordHash');
+    expect(saved).not.toBeNull();
+    expect(saved.passwordHash).not.toBe(PASSWORD);
+    expect(await bcrypt.compare(PASSWORD, saved.passwordHash)).toBe(true);
+  }, 30000);
+  it('rejects duplicate email registration', async () => {
+    expect((await register()).status).toBe(201);
+    const r = await register({ ...details, email: 'test@example.com' });
+    expect(r.status).toBe(409);
+    expect(r.body).toMatchObject({ success: false, message: 'An account with this email already exists.' });
+    expect(await User.countDocuments()).toBe(1);
+  }, 30000);
+  it('rejects an invalid email address', async () => {
+    const r = await register({ ...details, email: 'invalid-email' });
+    expect(r.status).toBe(400);
+    expect(r.body.message).toBe('Please enter a valid email address.');
+  });
+  it('rejects a password shorter than 8 characters', async () => {
+    const r = await register({ ...details, password: '1234567' });
+    expect(r.status).toBe(400);
+    expect(r.body.message).toBe('Password must contain at least 8 characters and at most 72 UTF-8 bytes.');
+  });
+  it('rejects a mutation with no CSRF header without creating a user', async () => {
+    const r = await raw('post', '/api/auth/register').set('Origin', ORIGIN).send(details);
+    expect(r.status).toBe(403);
+    expect(await User.countDocuments()).toBe(0);
+  });
+  it('rejects an untrusted origin even when the CSRF header is present', async () => {
+    const r = await raw('post', '/api/auth/register').set('Origin', 'https://untrusted.example').set('X-SkillPath-Request', '1').send(details);
+    expect(r.status).toBe(403);
+    expect(await User.countDocuments()).toBe(0);
+  });
+});

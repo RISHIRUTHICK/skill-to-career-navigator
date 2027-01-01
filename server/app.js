@@ -5,6 +5,9 @@ const rateLimit = require("express-rate-limit");
 const mongoose = require("mongoose");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
+const { randomUUID } = require("node:crypto");
+const AuthSession = require("./models/AuthSession");
+const { origin, browserGuard, setSessionCookie, clearSessionCookie } = require("./middleware/browserSession");
 
 const Assessment = require("./models/Assessment");
 const User = require("./models/User");
@@ -15,6 +18,13 @@ const protect =
   require("./middleware/authMiddleware");
 
 const app = express();
+app.disable("x-powered-by");
+
+// Private API responses should not be stored by browser or intermediary caches.
+app.use("/api", (req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  next();
+});
 
 // ======================================
 // SECURITY MIDDLEWARE
@@ -28,9 +38,8 @@ app.use(
 // Allow requests only from the frontend
 app.use(
   cors({
-    origin:
-      process.env.CLIENT_URL ||
-      "http://localhost:5173",
+    origin,
+    credentials: true,
 
     methods: [
       "GET",
@@ -42,10 +51,13 @@ app.use(
 
     allowedHeaders: [
       "Content-Type",
-      "Authorization",
+      "X-SkillPath-Request",
+      "X-SkillPath-Session",
     ],
   })
 );
+
+app.use("/api", browserGuard);
 
 // Limit JSON request body size
 app.use(
@@ -80,6 +92,17 @@ app.use(
   "/api",
   apiLimiter
 );
+
+// All existing mutation routes require a JSON object.
+app.use("/api", (req, res, next) => {
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
+    if (!req.is("application/json")) return res.status(415).json({ success: false, message: "Send application/json." });
+    if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+      return res.status(400).json({ success: false, message: "A JSON object is required." });
+    }
+  }
+  next();
+});
 
 // ======================================
 // AUTHENTICATION RATE LIMIT
@@ -221,28 +244,21 @@ app.get(
 // CREATE JWT TOKEN
 // ======================================
 
-function createToken(userId) {
-  if (
-    !process.env.JWT_SECRET
-  ) {
-    throw new Error(
-      "JWT_SECRET is missing from the .env file"
-    );
-  }
-
-  return jwt.sign(
-    {
-      userId,
-    },
-
-    process.env.JWT_SECRET,
-
-    {
-      expiresIn: "7d",
-    }
-  );
+async function createToken(user) {
+  if (!process.env.JWT_SECRET) throw new Error("JWT_SECRET is missing.");
+  const userId = user._id.toString();
+  const sessionVersion = user.sessionVersion ?? 0;
+  const jti = randomUUID();
+  const iat = Math.floor(Date.now() / 1000);
+  const exp = iat + 24 * 60 * 60;
+  const token = jwt.sign({ userId, sessionVersion, jti, iat, exp }, process.env.JWT_SECRET, {
+    algorithm: "HS256", issuer: "skillpath", audience: "skillpath-browser",
+  });
+  await AuthSession.create({ user: userId, sessionId: jti, version: sessionVersion, expiresAt: new Date(exp * 1000) });
+  return { token, sessionMarker: jti };
 }
 
+// ======================================
 // ======================================
 // REGISTER USER
 // POST /api/auth/register
@@ -336,7 +352,7 @@ app.post(
       }
 
       if (
-        password.length < 8
+        password.length < 8 || Buffer.byteLength(password, "utf8") > 72
       ) {
         return res
           .status(400)
@@ -344,7 +360,7 @@ app.post(
             success: false,
 
             message:
-              "Password must contain at least 8 characters.",
+              "Password must contain at least 8 characters and at most 72 UTF-8 bytes.",
           });
       }
 
@@ -434,9 +450,6 @@ app.post(
 
             message:
               "Invalid account information.",
-
-            error:
-              error.message,
           });
       }
 
@@ -497,7 +510,7 @@ app.post(
           email:
             cleanEmail,
         }).select(
-          "+passwordHash"
+          "+passwordHash +sessionVersion"
         );
 
       if (!user) {
@@ -530,10 +543,8 @@ app.post(
           });
       }
 
-      const token =
-        createToken(
-          user._id.toString()
-        );
+      const { token, sessionMarker } = await createToken(user);
+      setSessionCookie(res, token);
 
       return res
         .status(200)
@@ -543,7 +554,7 @@ app.post(
           message:
             "Login successful.",
 
-          token,
+          sessionMarker,
 
           user: {
             id:
@@ -642,6 +653,17 @@ app.get(
     }
   }
 );
+
+// Revoke only the authenticated session. The request body is an empty JSON object.
+app.post("/api/auth/logout", protect, async (req, res) => {
+  try {
+    await AuthSession.deleteOne({ user: req.userId, sessionId: req.sessionId });
+    clearSessionCookie(res);
+    return res.json({ success: true, message: "Session revoked." });
+  } catch {
+    return res.status(503).json({ success: false, message: "Unable to revoke session. Please retry." });
+  }
+});
 
 // ======================================
 // UPDATE CURRENT USER PROFILE
@@ -773,9 +795,6 @@ app.put(
 
             message:
               "Invalid profile information.",
-
-            error:
-              error.message,
           });
       }
 
@@ -800,6 +819,7 @@ app.put(
 app.put(
   "/api/auth/change-password",
 
+  authLimiter,
   protect,
 
   async (req, res) => {
@@ -828,7 +848,7 @@ app.put(
       }
 
       if (
-        newPassword.length < 8
+        newPassword.length < 8 || Buffer.byteLength(newPassword, "utf8") > 72
       ) {
         return res
           .status(400)
@@ -836,7 +856,7 @@ app.put(
             success: false,
 
             message:
-              "New password must contain at least 8 characters.",
+              "New password must contain at least 8 characters and at most 72 UTF-8 bytes.",
           });
       }
 
@@ -902,10 +922,19 @@ app.put(
           12
         );
 
-      user.passwordHash =
-        newPasswordHash;
+      // Atomic compare-and-update prevents a concurrent change from restoring
+      // a previous password or leaving previously issued sessions valid.
+      const changed = await User.updateOne(
+        { _id: req.userId, passwordHash: user.passwordHash },
+        { $set: { passwordHash: newPasswordHash }, $inc: { sessionVersion: 1 } },
+        { runValidators: true }
+      );
+      if (changed.modifiedCount !== 1) {
+        return res.status(409).json({ success: false, message: "Password changed in another request. Log in again." });
+      }
+      // Every older session fails the version check immediately; TTL cleans records.
+      clearSessionCookie(res);
 
-      await user.save();
 
       return res
         .status(200)
@@ -913,7 +942,7 @@ app.put(
           success: true,
 
           message:
-            "Password changed successfully.",
+            "Password changed successfully. Please log in again.",
         });
     } catch (error) {
       console.error(
@@ -956,6 +985,7 @@ app.put(
 app.delete(
   "/api/auth/account",
 
+  authLimiter,
   protect,
 
   async (req, res) => {
@@ -1026,12 +1056,14 @@ app.delete(
           user:
             req.userId,
         }),
+        AuthSession.deleteMany({ user: req.userId }),
       ]);
 
       await User.deleteOne({
         _id:
           req.userId,
       });
+      clearSessionCookie(res);
 
       return res
         .status(200)
@@ -1082,6 +1114,15 @@ app.post(
         recommendedCareer,
         readinessScore,
       } = req.body;
+
+      const validText = (v) => typeof v === "string" && v.trim().length > 0 && v.length <= 160;
+      const validOptionalText = (v) => v === undefined || (typeof v === "string" && v.length <= 160);
+      if (![education, experience, problemSolving, careerInterest].every(validText) ||
+          (technicalSkills !== undefined && (!Array.isArray(technicalSkills) || technicalSkills.length > 30 || !technicalSkills.every(validText))) ||
+          !validOptionalText(goal) || !validOptionalText(recommendedCareer) ||
+          (readinessScore !== undefined && (!Number.isFinite(readinessScore) || readinessScore < 0 || readinessScore > 100))) {
+        return res.status(400).json({ success: false, message: "Invalid assessment data." });
+      }
 
       const newAssessment =
         await Assessment.create({
@@ -1144,9 +1185,6 @@ app.post(
 
             message:
               "Please provide all required assessment information.",
-
-            error:
-              error.message,
           });
       }
 
@@ -1313,9 +1351,8 @@ app.put(
       } = req.body;
 
       if (
-        !Array.isArray(
-          completedItems
-        )
+        !Array.isArray(completedItems) || completedItems.length > 200 ||
+        !completedItems.every(item => typeof item === "string" && item.length <= 200)
       ) {
         return res
           .status(400)
@@ -1323,7 +1360,7 @@ app.put(
             success: false,
 
             message:
-              "completedItems must be an array.",
+              "completedItems must be an array of up to 200 short strings.",
           });
       }
 
@@ -1418,6 +1455,9 @@ app.put(
   }
 );
 
+// Weighted career report API (keeps legacy endpoints intact).
+app.use("/api/assessments/reports", require("./routes/careerReports"));
+
 // ======================================
 // 404 API HANDLER
 // ======================================
@@ -1440,5 +1480,14 @@ app.use(
 // ======================================
 // EXPORT EXPRESS APP
 // ======================================
+
+// Handle malformed and oversized bodies without returning stack traces.
+app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error);
+  if (error.type === "entity.too.large") return res.status(413).json({ success: false, message: "Request is too large." });
+  if (error.type === "entity.parse.failed") return res.status(400).json({ success: false, message: "Invalid JSON." });
+  console.error("Unhandled API error");
+  return res.status(500).json({ success: false, message: "Unexpected server error." });
+});
 
 module.exports = app;
